@@ -3700,18 +3700,27 @@ func TestALiveSessionIsRetriggeredAfterItsPOIIsReconciled(t *testing.T) {
 			"has stopped with nothing reported")
 	}
 
-	// After the withdrawal, or the withdrawal took the new trigger with it.
-	lastDeactivate, lastActivate := -1, -1
-	for i, body := range poi.sent() {
+	// After the withdrawal, or the withdrawal took the new trigger with it. What matters is the
+	// new trigger's XID: the first installation's own goroutine may still be finishing when the
+	// POI is forgotten, find its claim gone and withdraw the old XID a second time, after the new
+	// one is in place. That duplicate names a task the POI no longer holds and is harmless.
+	sent := poi.sent()
+	reinstalled, at, firstDeactivate := "", -1, -1
+	for i, body := range sent {
 		switch {
-		case strings.Contains(body, `xsi:type="ns1:DeactivateTaskRequest"`):
-			lastDeactivate = i
 		case strings.Contains(body, `xsi:type="ns1:ActivateTaskRequest"`):
-			lastActivate = i
+			reinstalled, at = xidOf(body), i
+		case strings.Contains(body, `xsi:type="ns1:DeactivateTaskRequest"`) && firstDeactivate < 0:
+			firstDeactivate = i
 		}
 	}
-	if lastActivate < lastDeactivate {
+	if firstDeactivate > at {
 		t.Error("the trigger was installed again before reconciliation withdrew the POI's tasking")
+	}
+	for _, body := range sent[at+1:] {
+		if strings.Contains(body, `xsi:type="ns1:DeactivateTaskRequest"`) && xidOf(body) == reinstalled {
+			t.Error("a withdrawal after the trigger was installed again took the new trigger with it")
+		}
 	}
 	s.triggers.mu.Lock()
 	_, claimed := s.triggers.installed[triggerKey(testXIDSecondary, sc.Ref, trigNodeA)]
@@ -4198,4 +4207,18 @@ func TestADeactivationAnsweredAcknowledgedStaysPending(t *testing.T) {
 	if n := s.triggers.pendingCount(); n != 0 {
 		t.Errorf("pending = %d after the POI finally completed the withdrawal, want 0", n)
 	}
+}
+
+// xidOf is the XID an X1 request names, or "" for one that names none.
+func xidOf(body string) string {
+	const open, closing = "<ns1:xId>", "</ns1:xId>"
+	i := strings.Index(body, open)
+	if i < 0 {
+		return ""
+	}
+	rest := body[i+len(open):]
+	if j := strings.Index(rest, closing); j >= 0 {
+		return rest[:j]
+	}
+	return ""
 }
