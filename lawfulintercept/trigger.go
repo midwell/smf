@@ -1459,10 +1459,6 @@ func (s *subsystem) triggerCC(sc *smfctx.SMContext) {
 // triggerCCAt is triggerCC for the serving UPFs upfsOf returns, which is asked only once a CC
 // warrant covers sc. Caller holds sc.SMLock.
 func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMContext) []upfSession) {
-	if s.triggers == nil {
-		return
-	}
-
 	var tasks []types.InterceptTask
 	for _, t := range s.matchingTasks(sc) {
 		if t.WantsProduct(types.ProductCC) {
@@ -1475,6 +1471,24 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 
 	upfs := upfsOf(sc)
 	if len(upfs) == 0 {
+		return
+	}
+
+	// With no `li.upfTriggers` there is no registry, and every UPF serving the session is one
+	// this element has no triggering endpoint for. That is the fault plan reports for a UPF the
+	// list leaves out, and it is reported the same way: once per warrant, only once the anchor's
+	// session exists, and off this goroutine. The task was accepted and the session's FARs
+	// duplicate, so a silent return would leave the LIPF believing the interception runs.
+	if s.triggers == nil {
+		if servingUPFSEID(sc) == 0 {
+			return
+		}
+		go func() {
+			for _, t := range tasks {
+				s.reportTaskIssue(t.XID, "no triggering endpoint configured for a UPF serving the target")
+			}
+		}()
+
 		return
 	}
 

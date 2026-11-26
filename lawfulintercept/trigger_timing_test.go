@@ -155,3 +155,63 @@ func TestATaskedEstablishmentIsNotSlowedByAnUnreachableLIPF(t *testing.T) {
 		t.Fatal("no task issue was reported at all, so this asserts nothing about where they are reported from")
 	}
 }
+
+// chanTaskReporter hands each task report to the test as it is made. The reports are made
+// off the caller's goroutine, which recordingTaskReporter cannot be read across.
+type chanTaskReporter chan taskReport
+
+func (c chanTaskReporter) NotifyTask(xid, reportType, details string) {
+	c <- taskReport{xid, reportType, details}
+}
+
+// TestCCWithoutAnyTriggeringEndpointIsReported: an li block with no `upfTriggers` builds no
+// trigger registry, and content interception it accepts can reach no CC-POI. Each CC warrant
+// covering a live session is reported to the LIPF as having no triggering endpoint, as it is
+// for a UPF the list leaves out, where triggerCC used to return without a word. An IRI-only
+// warrant asks for no content and is not reported, and neither is a session whose anchor is
+// not up yet.
+func TestCCWithoutAnyTriggeringEndpointIsReported(t *testing.T) {
+	reports := make(chanTaskReporter, 4)
+	s := &subsystem{neID: testNEID, store: store.New(), taskReporter: reports}
+	for xid, product := range map[types.XID]types.ProductType{
+		testXIDPrimary:   types.ProductCC,
+		testXIDSecondary: types.ProductIRI,
+	} {
+		if !s.store.Activate(types.InterceptTask{
+			XID:      xid,
+			Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+			Products: []types.ProductType{product},
+			State:    types.TaskActive,
+		}) {
+			t.Fatalf("activating %s", xid)
+		}
+	}
+	quiet := func(what string) {
+		t.Helper()
+		select {
+		case r := <-reports:
+			t.Errorf("%s: reported %+v", what, r)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	comingUp := sessionServedBy(testSUPI, trigNodeA)
+	comingUp.PFCPContext = nil
+	s.triggerCC(comingUp)
+	quiet("a session whose anchor is not up yet")
+
+	s.triggerCC(sessionServedBy(testSUPI, trigNodeA))
+	select {
+	case r := <-reports:
+		want := taskReport{
+			string(testXIDPrimary), x1.TaskReportTerminatingFault,
+			"no triggering endpoint configured for a UPF serving the target",
+		}
+		if r != want {
+			t.Errorf("reported %+v, want %+v", r, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a CC warrant on a live session with no triggering endpoint at all was not reported")
+	}
+	quiet("after the CC warrant's report")
+}
