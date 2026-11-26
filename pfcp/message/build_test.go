@@ -321,8 +321,16 @@ func TestBuildModificationUpdatesDuplication(t *testing.T) {
 			dupl: true,
 		},
 		{
+			// Stale parameters left on the FAR: DUPL being off is what keeps them off the wire.
 			name: "withdrawal",
-			far:  &context.FAR{FARID: 1, State: context.RULE_UPDATE, ApplyAction: context.ApplyAction{Forw: true}},
+			far: &context.FAR{
+				FARID:       1,
+				State:       context.RULE_UPDATE,
+				ApplyAction: context.ApplyAction{Forw: true},
+				DuplicatingParameters: &context.DuplicatingParameters{
+					DestinationInterface: context.DestinationInterface{InterfaceValue: context.DestinationInterfaceLIFunction},
+				},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

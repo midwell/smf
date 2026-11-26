@@ -200,6 +200,21 @@ func TestCCWithoutAnyTriggeringEndpointIsReported(t *testing.T) {
 	s.triggerCC(comingUp)
 	quiet("a session whose anchor is not up yet")
 
+	// The anchor not up yet while another of the session's UPFs is: that UPF is a serving UPF,
+	// so only the anchor's missing SEID keeps the session from being reported as a fault.
+	anchorPending := sessionServedBy(testSUPI, trigNodeA)
+	other := smfctx.NewDataPathNode()
+	other.UPF = &smfctx.UPF{NodeID: upfNode(trigNodeElsewhere)}
+	anchorPending.PFCPContext = map[string]*smfctx.PFCPSessionContext{
+		other.UPF.NodeID.ResolveNodeIdToIp().String(): {RemoteSEID: 0x2632898145f4d192},
+	}
+	anchorPending.Tunnel.DataPathPool[2] = &smfctx.DataPath{FirstDPNode: other}
+	if len(sessionUPFs(anchorPending)) == 0 {
+		t.Fatal("the session's other UPF is not a serving UPF, so the case below tests nothing")
+	}
+	s.triggerCC(anchorPending)
+	quiet("a session whose anchor is not up yet, served by another UPF that is")
+
 	s.triggerCC(sessionServedBy(testSUPI, trigNodeA))
 	select {
 	case r := <-reports:
