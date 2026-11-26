@@ -1476,9 +1476,10 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 
 	// With no `li.upfTriggers` there is no registry, and every UPF serving the session is one
 	// this element has no triggering endpoint for. That is the fault plan reports for a UPF the
-	// list leaves out, and it is reported the same way: once per warrant on each call, as plan
-	// dedupes only within one, only once the anchor's session exists, and off this goroutine. The task was accepted and the session's FARs
-	// duplicate, so a silent return would leave the LIPF believing the interception runs.
+	// list leaves out, and it is reported the same way: once per warrant on each call (plan
+	// dedupes only within one), only once the anchor's session exists, and off this goroutine.
+	// The task was accepted and the session's FARs duplicate, so a silent return would leave
+	// the LIPF believing the interception runs.
 	if s.triggers == nil {
 		if servingUPFSEID(sc) == 0 {
 			return
