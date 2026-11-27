@@ -75,3 +75,60 @@ func TestAnActivationBeforeARestartedUPFReestablishesASessionLeavesItToTheAnswer
 			"(triggers sent on %v)", stale+1, seids)
 	}
 }
+
+// A ForgetPOI that lands while a reconciliation is asking the POI what it holds drops the claim
+// of a trigger installed after the POI answered. That trigger is in neither the account nor the
+// registry, so the reconciliation asks again instead of marking the POI reconciled, and the
+// second account shows it as an orphan to withdraw.
+func TestAForgetPOIDuringAReconciliationIsNotOverwritten(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	s.triggers.sleep = func(time.Duration) {}
+	endpoint := s.triggers.endpoints[trigNodeA]
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+
+	var dropped types.XID
+	poi.mu.Lock()
+	poi.delayOn = "GetAllDetailsRequest"
+	poi.delay = func() {
+		// While the POI composes its first account: a session installs a trigger, which the
+		// account will not show, and the POI then stops answering heartbeats.
+		s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+		s.triggers.mu.Lock()
+		for _, installed := range s.triggers.installed {
+			dropped = installed.xid
+		}
+		s.triggers.mu.Unlock()
+		s.triggers.ForgetPOI(trigNodeA)
+
+		// The POI holds the trigger, and says so when it is asked again.
+		poi.mu.Lock()
+		poi.delayOn = "GetAllDetailsRequest"
+		poi.delay = func() {
+			poi.mu.Lock()
+			poi.holds = append(poi.holds, string(dropped))
+			poi.mu.Unlock()
+		}
+		poi.mu.Unlock()
+	}
+	poi.mu.Unlock()
+
+	s.reconcileOne()
+
+	if dropped == "" {
+		t.Fatal("no trigger was installed during the reconciliation, so this tests nothing")
+	}
+	if n := poi.countMessages("GetAllDetailsRequest"); n != 2 {
+		t.Errorf("the POI was asked what it holds %d times, want 2: the first account predates the "+
+			"ForgetPOI", n)
+	}
+	if !slices.Contains(poi.elements("DeactivateTaskRequest", "xId"), string(dropped)) {
+		t.Errorf("the trigger whose claim the ForgetPOI dropped was not withdrawn: it stays at the UPF " +
+			"with nothing here tracking it")
+	}
+	if !endpoint.isReconciled() {
+		t.Error("the endpoint is not reconciled after an account taken since the ForgetPOI")
+	}
+}

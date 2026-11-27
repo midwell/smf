@@ -84,6 +84,10 @@ type upfEndpoint struct {
 	// holding the registry lock, under a caller holding UpfLock. Through mu, a restart's
 	// discard could wait on one POI's X1 timeout with every PFCP send blocked behind it.
 	reconciled atomic.Bool
+	// forgotten counts the ForgetPOI calls that discarded this element's account of the POI, so
+	// a reconciliation can tell whether one landed while it was asking. Guarded by the
+	// registry's mu, which ForgetPOI holds.
+	forgotten uint64
 	// reconciling guards against starting a second reconciliation for this endpoint while
 	// one is already retrying. See beginReconcile.
 	reconciling bool
@@ -995,10 +999,23 @@ func (s *subsystem) reconcileEndpoint(nodeID string, endpoint *upfEndpoint) {
 			s.triggers.sleepFor(withdrawalBackoff(attempt - 1))
 		}
 
+		forgotten := s.triggers.forgetCount(endpoint)
+
 		var err error
 		reported, err = endpoint.req.ReportedTasks()
 		if err == nil {
-			break
+			// From here this process knows what this POI holds, so it may resume telling it
+			// that it is here. Before this point its silence is what lets the POI's own
+			// fail-safe reclaim tasking nobody can name.
+			//
+			// Unless ForgetPOI discarded claims at this POI after the account was asked for. A
+			// trigger installed after the POI answered and dropped by that ForgetPOI is in
+			// neither the account nor the registry, and only another account finds it.
+			if s.triggers.markReconciledSince(endpoint, forgotten) {
+				break
+			}
+
+			continue
 		}
 		// The POI may simply not be up yet — on a whole-cluster restart it very
 		// likely is not. Worth telling the LIPF, because tasking may have been left
@@ -1011,11 +1028,6 @@ func (s *subsystem) reconcileEndpoint(nodeID string, endpoint *upfEndpoint) {
 				"could not establish what content tasking a UPF still holds after restart; retrying")
 		}
 	}
-
-	// From here this process knows what this POI holds, so it may resume telling it
-	// that it is here. Before this point its silence is what lets the POI's own
-	// fail-safe reclaim tasking nobody can name.
-	endpoint.markReconciled()
 
 	// This account is judged like any other. At start-up it almost never says anything —
 	// this process has installed nothing yet, so it holds nothing to be answerable for —
@@ -2378,6 +2390,7 @@ func (r *triggerRegistry) ForgetPOI(nodeID string) int {
 	// merely unreachable and holds everything — and reconciling again is how the second case
 	// is discovered instead of assumed.
 	if e, ok := r.endpoints[nodeID]; ok {
+		e.forgotten++
 		e.forgetReconciled()
 	}
 
@@ -2396,6 +2409,29 @@ func (r *triggerRegistry) ForgetPOI(nodeID string) int {
 	}
 
 	return forgotten
+}
+
+// forgetCount returns how many times ForgetPOI has discarded this element's account of e.
+func (r *triggerRegistry) forgetCount(e *upfEndpoint) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return e.forgotten
+}
+
+// markReconciledSince marks e reconciled and reports true, unless ForgetPOI has discarded this
+// element's account of it since forgetCount returned forgotten. Under the lock ForgetPOI holds,
+// so a ForgetPOI is either counted here or clears the mark after it.
+func (r *triggerRegistry) markReconciledSince(e *upfEndpoint, forgotten uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if e.forgotten != forgotten {
+		return false
+	}
+	e.markReconciled()
+
+	return true
 }
 
 // take moves every installed trigger whose key matches into pending, and returns
