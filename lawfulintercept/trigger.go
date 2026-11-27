@@ -2317,8 +2317,10 @@ func (r *triggerRegistry) plan(
 		// previous incarnation assigned, which the restarted node does not hold. Its restoration
 		// re-establishes it, and the answer, acknowledged by the current incarnation, brings it
 		// back here. Claimed now, the trigger would detect on nothing, and the claim would make
-		// that answer skip the trigger it should install.
-		if at, restarted := r.restartedAt[nodeKey]; restarted && u.acknowledgedAt.Unix() != at.Unix() {
+		// that answer skip the trigger it should install. One acknowledged by a later incarnation
+		// than the recorded one is current: a restart whose node could not be matched is recorded
+		// only once it can be, and the node may answer new sessions meanwhile.
+		if at, restarted := r.restartedAt[nodeKey]; restarted && u.acknowledgedAt.Unix() < at.Unix() {
 			continue
 		}
 

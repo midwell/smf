@@ -376,3 +376,34 @@ func TestADiscardedTriggersHealthGoesWithIt(t *testing.T) {
 		t.Errorf("%d health entries remain for a trigger being withdrawn", left)
 	}
 }
+
+// A session a newer incarnation acknowledged before this element recorded that incarnation's
+// restart is current, not stale. That happens when the newer restart's node could not be matched
+// at first: the gate records nothing then, the node re-associates, and its new sessions are
+// answered before the withheld retry settles the restart. Such a session is triggered.
+func TestASessionANewerIncarnationAcknowledgedIsTriggered(t *testing.T) {
+	poi := newFakePOI(t)
+	sub := triggerSubsystem(t, poi)
+	active.Store(sub)
+	t.Cleanup(func() { active.Store(nil) })
+
+	recorded := time.Unix(1_700_000_000, 0)
+	sub.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recorded)
+
+	if !sub.store.Activate(types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}) {
+		t.Fatal("activating the warrant")
+	}
+
+	sc := sessionServedBy(testSUPI, trigNodeA)
+	onlyPFCPContext(t, sc).AcknowledgedAtRecovery = recorded.Add(time.Hour)
+	sc.SMLock.Lock()
+	TriggerCC(sc)
+	sc.SMLock.Unlock()
+
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+}
