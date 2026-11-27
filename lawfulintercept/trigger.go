@@ -320,7 +320,9 @@ type triggerRegistry struct {
 	// activating holds the XIDs claimed by plan whose ActivateTask has not been answered yet.
 	// A POI can apply a withdrawal sent meanwhile before the activation, so its answer that the
 	// task does not exist says nothing about whether the POI holds it afterwards: see deactivate.
-	activating map[types.XID]bool
+	// The value is zero while the activation is in flight, and for one that went unanswered the
+	// end of unansweredActivationWindow.
+	activating map[types.XID]time.Time
 	// seq orders activations against the accounts the keepalive round asks for. See noteTaskHealth.
 	seq uint64
 }
@@ -1700,8 +1702,13 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 			}
 		}
 		// From here a withdrawal of this trigger is sent after the POI answered its activation, so a
-		// 2020 to it means the POI does not hold it.
-		s.triggers.activationAnswered(p.key, p.trigger.XID, err == nil)
+		// 2020 to it means the POI does not hold it. Unless no attempt was answered, or the last
+		// answered one followed one that was not: the POI may apply that one yet.
+		if err != nil && (unanswered || !errors.As(err, &refused)) {
+			s.triggers.activationUnanswered(p.trigger.XID)
+		} else {
+			s.triggers.activationAnswered(p.key, p.trigger.XID, err == nil)
+		}
 
 		if err != nil {
 			// What happens to the bookkeeping turns on whether the POI *said* it
@@ -1868,12 +1875,40 @@ func (s *subsystem) deactivate(pending []withdrawal) {
 	}
 }
 
-// activationOpen reports whether xid's ActivateTask may still be sent or is unanswered.
+// unansweredActivationWindow is how long after an ActivateTask went unanswered the POI may still
+// apply it. The util x1 server applies a request once it has read the body and taken an admission
+// slot, whether or not the requester has given up: its listener reads a request for up to 30 s,
+// and a request waits up to 2 s for a slot. A minute covers both with room for the processing.
+const unansweredActivationWindow = 60 * time.Second
+
+// activationOpen reports whether xid's ActivateTask may still be sent, is unanswered, or went
+// unanswered within unansweredActivationWindow.
 func (r *triggerRegistry) activationOpen(xid types.XID) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	return r.activating[xid]
+	until, ok := r.activating[xid]
+	if !ok {
+		return false
+	}
+	if until.IsZero() || r.timeNow().Before(until) {
+		return true
+	}
+	delete(r.activating, xid)
+
+	return false
+}
+
+// activationUnanswered records that xid's ActivateTask went unanswered, so the POI may apply it for
+// unansweredActivationWindow yet.
+func (r *triggerRegistry) activationUnanswered(xid types.XID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.activating == nil {
+		r.activating = make(map[types.XID]time.Time)
+	}
+	r.activating[xid] = r.timeNow().Add(unansweredActivationWindow)
 }
 
 // activationAnswered records that xid's ActivateTask, claimed under key, has been answered, or will
@@ -2260,9 +2295,9 @@ func (r *triggerRegistry) plan(
 				xid: xid, warrant: t.XID, seid: u.seid, correlation: correlation,
 			}
 			if r.activating == nil {
-				r.activating = make(map[types.XID]bool)
+				r.activating = make(map[types.XID]time.Time)
 			}
-			r.activating[xid] = true
+			r.activating[xid] = time.Time{}
 			planned = append(planned, plannedTrigger{
 				endpoint:  endpoint,
 				key:       key,
@@ -2679,6 +2714,7 @@ func (r *triggerRegistry) forgetPending(key string) {
 	defer r.mu.Unlock()
 	if p, ok := r.pending[key]; ok {
 		delete(r.unhealthy, p.xid)
+		delete(r.activating, p.xid)
 	}
 	delete(r.pending, key)
 }
