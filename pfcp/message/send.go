@@ -829,6 +829,15 @@ func SendHeartbeatResponse(addr *net.UDPAddr, sequenceNumber uint32) error {
 	return nil
 }
 
+// liSendErrorHandler is what a failed LI modification gets in place of sessionSendErrorHandler:
+// the failure is counted, which logs it without naming the session, and nothing else. Nothing
+// waits on the session's channel for it, and the LI sweep reports it unanswered over X1. The
+// session's own handler would log the failure, and that no exchange was waiting, on the session's
+// logger, tagged with the SUPI, which marks the subscriber as intercepted.
+func liSendErrorHandler(msg message.Message, err error) {
+	reportSendFailure(msg, err)
+}
+
 // sessionSendErrorHandler returns the error handler for a modification or deletion request, bound
 // to the session the request was sent for.
 //
@@ -841,15 +850,6 @@ func SendHeartbeatResponse(addr *net.UDPAddr, sequenceNumber uint32) error {
 //
 // sessionSendErrorHandler binds a failed request to its session. awaited says whether the request's
 // sender waits on the session's channel for its verdict; a deletion always is.
-// liSendErrorHandler is what a failed LI modification gets in place of sessionSendErrorHandler:
-// the failure is counted, which logs it without naming the session, and nothing else. Nothing
-// waits on the session's channel for it, and the LI sweep reports it unanswered over X1. The
-// session's own handler would log the failure, and that no exchange was waiting, on the session's
-// logger, tagged with the SUPI, which marks the subscriber as intercepted.
-func liSendErrorHandler(msg message.Message, err error) {
-	reportSendFailure(msg, err)
-}
-
 func sessionSendErrorHandler(localSEID uint64, awaited bool) func(message.Message, error) {
 	return func(msg message.Message, err error) {
 		handlePfcpSendError(msg, err, localSEID, true, awaited)
