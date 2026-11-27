@@ -1476,7 +1476,7 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 	// The task was accepted and the session's FARs duplicate, so a silent return would leave
 	// the LIPF believing the interception runs.
 	if s.triggers == nil {
-		if servingUPFSEID(sc) == 0 {
+		if sessionCorrelation(sc) == 0 {
 			return
 		}
 		go func() {
@@ -1499,7 +1499,7 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 	// Planned from the earlier read, the trigger would be installed for a warrant already
 	// withdrawn, or for a session it no longer covers, and stillHolds would vouch for it.
 	planned, unreachable, undeliverable := s.triggers.plan(
-		sc.Ref, func() []types.InterceptTask { return s.ccTasks(sc) }, upfs, servingUPFSEID(sc))
+		sc.Ref, func() []types.InterceptTask { return s.ccTasks(sc) }, upfs, sessionCorrelation(sc))
 
 	if len(planned) == 0 && len(unreachable) == 0 && len(undeliverable) == 0 {
 		return

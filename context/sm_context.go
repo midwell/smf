@@ -268,6 +268,15 @@ type SMContext struct {
 	// would be emitted once per UPF. Transient; not serialized.
 	LiEstablishmentReported bool `json:"-" yaml:"-" bson:"-"`
 
+	// LiCorrelation is the Lawful Interception correlation identifier of this session: the
+	// anchor UPF's F-SEID when the anchor first accepted the session. It is kept for the
+	// session's life, so the session's records and content carry one value (TS 103 221-2
+	// clause 5.2.8) across a restart of a UPF, which assigns a new F-SEID, and across a
+	// restart of the SMF, which reads it back. Set on every session while LI is configured,
+	// so it says nothing about interception. Zero until set. Encoded as a string because the
+	// datastore document is built through a generic map, whose numbers are float64.
+	LiCorrelation uint64 `json:"liCorrelation,omitempty,string" yaml:"liCorrelation" bson:"liCorrelation,omitempty"`
+
 	BPManager *BPManager `json:"bpManager,omitempty" yaml:"bpManager" bson:"bpManager,omitempty"` // ignore
 
 	DNNInfo *SnssaiSmfDnnInfo `json:"dnnInfo,omitempty" yaml:"dnnInfo" bson:"dnnInfo,omitempty"`

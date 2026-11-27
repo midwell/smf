@@ -733,12 +733,16 @@ func droppedXIRIs(n int) string {
 // would be the one record that cannot be joined to that session's content.
 //
 // Emitted at most once per session: a session spanning several UPFs draws an
-// establishment response from each. Caller holds sc.SMLock.
+// establishment response from each. It is called on the anchor's response only, so
+// it is also where the session's correlation identifier is fixed. Caller holds
+// sc.SMLock.
 func ReportEstablishment(sc *smfctx.SMContext) {
 	sub := active.Load()
 	if sub == nil || sc == nil {
 		return
 	}
+
+	fixCorrelation(sc)
 
 	if sc.LiEstablishmentReported {
 		return
@@ -1676,16 +1680,37 @@ func (s *subsystem) x2Destinations(t types.InterceptTask) []string {
 	return []string{s.mdf2}
 }
 
-// correlationOf returns the X2 correlation identifier for sc's session: the
-// serving UPF's F-SEID encoded big-endian — the same value and byte order the UPF
+// correlationOf returns the X2 correlation identifier for sc's session (see
+// sessionCorrelation) encoded big-endian — the same value and byte order the UPF
 // stamps on the session's X3 xCC, so the MDF can join a session's xIRI and xCC.
-// Best-effort: zero before the PFCP session is
-// established (the UPF-assigned SEID is not yet known), matching servingUPFTEID's
-// best-effort caveat. Caller holds sc.SMLock.
+// Zero before the anchor's PFCP session is established. Caller holds sc.SMLock.
 func correlationOf(sc *smfctx.SMContext) [8]byte {
 	var corr [8]byte
-	binary.BigEndian.PutUint64(corr[:], servingUPFSEID(sc))
+	binary.BigEndian.PutUint64(corr[:], sessionCorrelation(sc))
 	return corr
+}
+
+// sessionCorrelation is the correlation identifier of sc's session: the value fixed by
+// fixCorrelation, or, for a session that has none, the anchor's current F-SEID. The second
+// covers a session stored by a version that did not keep the value, until its anchor next
+// accepts it. Caller holds sc.SMLock.
+func sessionCorrelation(sc *smfctx.SMContext) uint64 {
+	if sc.LiCorrelation != 0 {
+		return sc.LiCorrelation
+	}
+
+	return servingUPFSEID(sc)
+}
+
+// fixCorrelation fixes sc's correlation identifier at the anchor's F-SEID, if it is not
+// fixed yet. Called when the anchor accepts the session, for every session, tasked or not.
+// TS 103 221-2 clause 5.2.8 gives PDUs of one communication session one correlation value,
+// and the F-SEID changes when a restarted UPF re-establishes the session and is zero while it
+// does, and the session's tunnel is gone after a release. Caller holds sc.SMLock.
+func fixCorrelation(sc *smfctx.SMContext) {
+	if sc.LiCorrelation == 0 {
+		sc.LiCorrelation = servingUPFSEID(sc)
+	}
 }
 
 // servingUPFSEID returns the serving UPF's assigned F-SEID for sc's default data
