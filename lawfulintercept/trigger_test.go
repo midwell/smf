@@ -880,12 +880,17 @@ func (s *subsystem) reconcileOne() {
 	s.reconcileEndpoint(trigNodeA, s.triggers.endpoints[trigNodeA])
 }
 
+// fixedTasks is plan's read of the current warrants for a test that has no store behind it.
+func fixedTasks(tasks []types.InterceptTask) func() []types.InterceptTask {
+	return func() []types.InterceptTask { return tasks }
+}
+
 // installFor mirrors what triggerCC does — claim the triggers under the caller's
 // lock, then install them — so a test can drive both halves synchronously. The
 // two are separate in production only because the X1 exchange must not run on the
 // signalling path.
 func (s *subsystem) installFor(ref string, tasks []types.InterceptTask, upfs []upfSession, correlation uint64) {
-	planned, unreachable, undeliverable := s.triggers.plan(ref, tasks, upfs, correlation)
+	planned, unreachable, undeliverable := s.triggers.plan(ref, fixedTasks(tasks), upfs, correlation)
 	for _, warrant := range unreachable {
 		s.reportTaskIssue(warrant, "no triggering endpoint configured for a UPF serving the target")
 	}
@@ -917,7 +922,7 @@ func TestTriggerInstalledAfterReleaseIsWithdrawn(t *testing.T) {
 	upfs := []upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}
 
 	// Claim, as triggerCC does under the session lock.
-	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", fixedTasks([]types.InterceptTask{warrant}), upfs, 7)
 	if len(unreachable) != 0 || len(undeliverable) != 0 || len(planned) != 1 {
 		t.Fatalf("plan() = %d triggers, %d unreachable, %d undeliverable; want 1, 0, 0",
 			len(planned), len(unreachable), len(undeliverable))
@@ -2032,7 +2037,7 @@ func TestTriggerCarriesDeliveryXIDNotTaskXID(t *testing.T) {
 	}
 	upfs := []upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}
 
-	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", fixedTasks([]types.InterceptTask{warrant}), upfs, 7)
 	if len(unreachable) != 0 || len(undeliverable) != 0 || len(planned) != 1 {
 		t.Fatalf("plan() = %d triggers, %d unreachable, %d undeliverable; want 1, 0, 0",
 			len(planned), len(unreachable), len(undeliverable))
@@ -2088,7 +2093,7 @@ func TestTriggerWithoutProductIDCarriesTheTaskXID(t *testing.T) {
 	}
 	upfs := []upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}
 
-	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", fixedTasks([]types.InterceptTask{warrant}), upfs, 7)
 	if len(unreachable) != 0 || len(undeliverable) != 0 || len(planned) != 1 {
 		t.Fatalf("plan() = %d triggers, %d unreachable, %d undeliverable; want 1, 0, 0",
 			len(planned), len(unreachable), len(undeliverable))
@@ -2115,7 +2120,7 @@ func withdrawOne(t *testing.T, s *subsystem) []withdrawal {
 	}
 	upfs := []upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}
 
-	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1", fixedTasks([]types.InterceptTask{warrant}), upfs, 7)
 	if len(unreachable) != 0 || len(undeliverable) != 0 || len(planned) != 1 {
 		t.Fatalf("plan() = %d triggers, %d unreachable, %d undeliverable; want 1, 0, 0",
 			len(planned), len(unreachable), len(undeliverable))

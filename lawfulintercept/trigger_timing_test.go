@@ -230,3 +230,63 @@ func TestCCWithoutAnyTriggeringEndpointIsReported(t *testing.T) {
 	}
 	quiet("after the CC warrant's report")
 }
+
+// TestAWarrantChangedWhileTheUPFsAreFoundIsNotTriggered: the X1 hooks change the store and then
+// take the warrant's claims from the registry. A withdrawal, or a ModifyTask that moves the
+// warrant off this subscriber, landing after triggerCCAt has read the session's warrants and
+// before the claim, found no claim to take; the trigger was then claimed and installed for a
+// warrant the store no longer holds for this session, and stillHolds vouched for it, so nothing
+// withdrew it. The serving UPFs are looked up between the two, which is where the change is made.
+func TestAWarrantChangedWhileTheUPFsAreFoundIsNotTriggered(t *testing.T) {
+	warrant := types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+	}
+	retargeted := warrant
+	retargeted.Targets = []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543211"}}
+
+	for _, tc := range []struct {
+		name   string
+		change func(s *subsystem)
+	}{
+		{"withdrawn", func(s *subsystem) {
+			s.store.Deactivate(warrant.XID)
+			s.applyTaskChange(&warrant, nil)
+		}},
+		{"moved to another subscriber", func(s *subsystem) {
+			s.store.Activate(retargeted)
+			s.applyTaskChange(&warrant, &retargeted)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			poi := newFakePOI(t)
+			s := triggerSubsystem(t, poi)
+			if !s.store.Activate(warrant) {
+				t.Fatal("activating the warrant")
+			}
+			sc := sessionServedBy(testSUPI, trigNodeA)
+
+			looked := false
+			s.triggerCCAt(sc, func(sc *smfctx.SMContext) []upfSession {
+				looked = true
+				tc.change(s)
+
+				return sessionUPFs(sc)
+			})
+			if !looked {
+				t.Fatal("triggerCCAt never looked up the serving UPFs, so the change was never made between the read and the claim")
+			}
+			s.scans.Wait()
+
+			s.triggers.mu.Lock()
+			installed, pending := len(s.triggers.installed), len(s.triggers.pending)
+			s.triggers.mu.Unlock()
+			if installed != 0 || pending != 0 {
+				t.Errorf("after the change the registry holds %d claims and %d pending withdrawals, want none: "+
+					"a trigger claimed for a warrant this session no longer has is installed with nothing to withdraw it",
+					installed, pending)
+			}
+		})
+	}
+}

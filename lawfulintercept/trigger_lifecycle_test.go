@@ -273,7 +273,7 @@ func TestALateInstalledTriggerIsWithdrawnDurably(t *testing.T) {
 	upfs := []upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}
 
 	planned, unreachable, undeliverable := s.triggers.plan("session-ref-1",
-		[]types.InterceptTask{warrant}, upfs, 7)
+		fixedTasks([]types.InterceptTask{warrant}), upfs, 7)
 	if len(unreachable) != 0 || len(undeliverable) != 0 || len(planned) != 1 {
 		t.Fatalf("plan() = %d triggers, %d unreachable, %d undeliverable; want 1, 0, 0",
 			len(planned), len(unreachable), len(undeliverable))

@@ -1459,12 +1459,7 @@ func (s *subsystem) triggerCC(sc *smfctx.SMContext) {
 // triggerCCAt is triggerCC for the serving UPFs upfsOf returns, which is asked only once a CC
 // warrant covers sc. Caller holds sc.SMLock.
 func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMContext) []upfSession) {
-	var tasks []types.InterceptTask
-	for _, t := range s.matchingTasks(sc) {
-		if t.WantsProduct(types.ProductCC) {
-			tasks = append(tasks, t)
-		}
-	}
+	tasks := s.ccTasks(sc)
 	if len(tasks) == 0 {
 		return
 	}
@@ -1497,7 +1492,14 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 	// this SMF puts on the session's xIRI, so every UPF serving the session must
 	// stamp the same one for the MDF to join content to signalling.
 	// Only the detection criterion is per UPF.
-	planned, unreachable, undeliverable := s.triggers.plan(sc.Ref, tasks, upfs, servingUPFSEID(sc))
+	//
+	// plan reads the warrants again, under the registry's lock, rather than taking the list
+	// above: a DeactivateTask or a ModifyTask that lands between the two removes the warrant
+	// from the store and then looks in the registry for its claims, before this one exists.
+	// Planned from the earlier read, the trigger would be installed for a warrant already
+	// withdrawn, or for a session it no longer covers, and stillHolds would vouch for it.
+	planned, unreachable, undeliverable := s.triggers.plan(
+		sc.Ref, func() []types.InterceptTask { return s.ccTasks(sc) }, upfs, servingUPFSEID(sc))
 
 	if len(planned) == 0 && len(unreachable) == 0 && len(undeliverable) == 0 {
 		return
@@ -1531,6 +1533,18 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 
 		s.installTriggers(planned)
 	}()
+}
+
+// ccTasks returns the warrants covering sc that order content. Caller holds sc.SMLock.
+func (s *subsystem) ccTasks(sc *smfctx.SMContext) []types.InterceptTask {
+	var tasks []types.InterceptTask
+	for _, t := range s.matchingTasks(sc) {
+		if t.WantsProduct(types.ProductCC) {
+			tasks = append(tasks, t)
+		}
+	}
+
+	return tasks
 }
 
 // x1ErrXIDExists is TS 103 221-1 table 6.7-3's "XID already exists on NE": the POI holds
@@ -2019,8 +2033,13 @@ func (r *triggerRegistry) x3Destinations(t types.InterceptTask) []string {
 // no X3 endpoint (see x3Destinations). It is reported separately from unreachable because the two are
 // different faults with different remedies: one is a UPF this element cannot task,
 // the other a destination it cannot find.
+//
+// The warrants are read by currentTasks under the registry's lock, so they are the ones the
+// store holds when the claims are made. The X1 hooks change the store first and then take a
+// warrant's claims under the same lock: a change that lands before the read is seen by it, and
+// one that lands after finds the claims made here.
 func (r *triggerRegistry) plan(
-	ref string, tasks []types.InterceptTask, upfs []upfSession, correlation uint64,
+	ref string, currentTasks func() []types.InterceptTask, upfs []upfSession, correlation uint64,
 ) (planned []plannedTrigger, unreachable, undeliverable []types.XID) {
 	if correlation == 0 {
 		return nil, nil, nil
@@ -2028,6 +2047,8 @@ func (r *triggerRegistry) plan(
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	tasks := currentTasks()
 
 	// A warrant is reported unreachable once, however many of the session's UPFs this
 	// element has no endpoint for. The fault is about the warrant — it is authorised
