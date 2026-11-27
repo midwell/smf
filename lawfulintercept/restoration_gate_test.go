@@ -528,11 +528,11 @@ func TestANodeWhoseAddressIsUnknownCannotBeRuledOut(t *testing.T) {
 	s := gateSubsystem(t, namedUPF)
 	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
 
-	_, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"})
+	_, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, time.Time{})
 	if match != restartUndecidable {
 		t.Errorf("a node with no known address was classified %d, want restartUndecidable", match)
 	}
-	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "10.0.9.10"}); match != restartNotAtPOI {
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "10.0.9.10"}, time.Time{}); match != restartNotAtPOI {
 		t.Errorf("the same node with its address known was classified %d, want restartNotAtPOI", match)
 	}
 }
@@ -591,7 +591,9 @@ func TestARestoredSessionCoveredByATaskIsTaskedAgain(t *testing.T) {
 	h.gate()(upfNode(trigNodeA), recoveryAt(0))
 	h.await(t, "the restoration")
 
-	// The restored session's establishment is answered through the ordinary path.
+	// The restored session's establishment is answered through the ordinary path, by the
+	// restarted incarnation.
+	upfs[0].acknowledgedAt = recoveryAt(0)
 	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
 	awaitMessages(t, poi, "ActivateTaskRequest", 2)
 }

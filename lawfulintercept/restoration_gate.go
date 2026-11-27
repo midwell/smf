@@ -87,7 +87,7 @@ func GateRestoration(hooks RestartHooks) func(smfctx.NodeID, time.Time) {
 		defer mu.Unlock()
 
 		r.noteAddress(node, addr)
-		match := sub.discardRestarted(upfSession{node: node, addr: addr})
+		match := sub.discardRestarted(upfSession{node: node, addr: addr}, recovery)
 		if match != restartUndecidable || r.isSettled(node, recovery) {
 			// Settled now, or the same restart seen again on another exchange after it was settled:
 			// either way nothing here describes the node's current incarnation but this, so a
@@ -170,7 +170,7 @@ func (s *subsystem) retryWithheld(w *withheldRestart, node smfctx.NodeID, round 
 			return
 		}
 		r.noteAddress(node, addr)
-		if s.discardRestarted(upfSession{node: node, addr: addr}) != restartUndecidable {
+		if s.discardRestarted(upfSession{node: node, addr: addr}, w.recovery) != restartUndecidable {
 			r.endWithheld(node, w)
 			r.settle(node, w.recovery)
 			hooks.Restore(node, w.recovery)

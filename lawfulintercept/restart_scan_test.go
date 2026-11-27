@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
+// SPDX-License-Identifier: Apache-2.0
+
+package lawfulintercept
+
+import (
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	smfctx "github.com/omec-project/smf/context"
+	"github.com/omec-project/util/li/types"
+)
+
+// A warrant activated while a restarted UPF's sessions wait to be re-established reaches a session
+// that still carries the SEID the previous incarnation assigned. Claimed then, the trigger detects
+// on nothing at the restarted UPF, and the claim makes the re-establishment's answer skip the
+// trigger it should install: the session forwards with no content and nothing reported. The
+// trigger is left to that answer.
+func TestAnActivationBeforeARestartedUPFReestablishesASessionLeavesItToTheAnswer(t *testing.T) {
+	poi := newFakePOI(t)
+	sub := triggerSubsystem(t, poi)
+	active.Store(sub)
+	t.Cleanup(func() { active.Store(nil) })
+
+	previous := time.Unix(1_700_000_000, 0)
+	restarted := previous.Add(time.Hour)
+
+	sc := sessionServedBy(testSUPI, trigNodeA)
+	pfcpCtx := onlyPFCPContext(t, sc)
+	pfcpCtx.AcknowledgedAtRecovery = previous
+	stale := pfcpCtx.RemoteSEID
+
+	// The restart, through the gate, which discards the claims at the restarted UPF before
+	// restoration starts.
+	restore := GateRestoration(RestartHooks{
+		Restore: func(smfctx.NodeID, time.Time) {},
+		Abandon: func(string, time.Time) {},
+		Release: func(smfctx.NodeID, string, time.Time) bool { return true },
+	})
+	restore(upfNode(trigNodeA), restarted)
+
+	// The warrant arrives, and its scan reaches the session before restoration does.
+	if !sub.store.Activate(types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}) {
+		t.Fatal("activating the warrant")
+	}
+	sc.SMLock.Lock()
+	sub.triggerCC(sc)
+	sc.SMLock.Unlock()
+
+	// Restoration re-establishes the session, and the restarted UPF answers.
+	sc.SMLock.Lock()
+	pfcpCtx.RemoteSEID = stale + 1
+	pfcpCtx.AcknowledgedAtRecovery = restarted
+	TriggerCC(sc)
+	sc.SMLock.Unlock()
+
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+	// Long enough for an activation the scan dispatched to have been sent too.
+	time.Sleep(100 * time.Millisecond)
+
+	seids := poi.elements("ActivateTaskRequest", "SEID")
+	if slices.Contains(seids, strconv.FormatUint(stale, 10)) {
+		t.Errorf("a trigger was installed at the restarted UPF on the SEID %d its previous incarnation "+
+			"assigned (triggers sent on %v)", stale, seids)
+	}
+	if !slices.Contains(seids, strconv.FormatUint(stale+1, 10)) {
+		t.Errorf("the re-established session got no trigger on the SEID %d the restarted UPF assigned "+
+			"(triggers sent on %v)", stale+1, seids)
+	}
+}

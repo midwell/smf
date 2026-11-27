@@ -304,6 +304,10 @@ type triggerRegistry struct {
 	// alone would have the second withdrawal displace the first's entry and the
 	// first's acknowledgement then clear the second's.
 	pending map[string]*pendingWithdrawal
+	// restartedAt is the recovery timestamp of the last restart recorded for each configured
+	// point of interception, keyed by its configured NodeID. plan claims nothing for a session
+	// that node acknowledged before it: see plan.
+	restartedAt map[string]time.Time
 }
 
 // installedTrigger is what this CC-TF put at a POI for one (warrant, session, UPF)
@@ -1138,7 +1142,9 @@ func (s *subsystem) servedByCurrentIncarnation(sc *smfctx.SMContext, nodeID stri
 			// zero equalling zero says nothing about the SEID.
 			acknowledgedAt := pfcpCtx.AcknowledgedAtRecovery
 			if ok && key == nodeID && !acknowledgedAt.IsZero() && acknowledgedAt.Unix() == node.UPF.HeldRecovery().Unix() {
-				return []upfSession{{node: node.UPF.NodeID, addr: addr, seid: pfcpCtx.RemoteSEID}}
+				return []upfSession{{
+					node: node.UPF.NodeID, addr: addr, seid: pfcpCtx.RemoteSEID, acknowledgedAt: acknowledgedAt,
+				}}
 			}
 		}
 	}
@@ -1282,6 +1288,9 @@ type upfSession struct {
 	// every packet it duplicates, and therefore the criterion that lets it match a
 	// copy to this trigger. It is per UPF, unlike the correlation identifier.
 	seid uint64
+	// acknowledgedAt is the recovery timestamp of the node's incarnation that acknowledged the
+	// PFCP session, zero where none is known.
+	acknowledgedAt time.Time
 }
 
 // sessionUPFs returns the UPFs serving sc, each with the SEID it assigned. Caller
@@ -1320,7 +1329,10 @@ func sessionUPFs(sc *smfctx.SMContext) []upfSession {
 			// key is that address, already resolved for the PFCP context lookup above.
 			// Passing it on is what keeps matchEndpoint from resolving the same name a
 			// second time, on this goroutine, under this session's lock.
-			out = append(out, upfSession{node: node.UPF.NodeID, addr: key, seid: pfcpCtx.RemoteSEID})
+			out = append(out, upfSession{
+				node: node.UPF.NodeID, addr: key, seid: pfcpCtx.RemoteSEID,
+				acknowledgedAt: pfcpCtx.AcknowledgedAtRecovery,
+			})
 		}
 	}
 	return out
@@ -1367,17 +1379,18 @@ func TriggerCC(sc *smfctx.SMContext) {
 func POIRestarted(node smfctx.NodeID) {
 	if sub := active.Load(); sub != nil {
 		// Resolved here, not by the caller, so an element without LI does no lookup.
-		sub.discardRestarted(upfSession{node: node, addr: node.ResolveNodeIdToIp().String()})
+		sub.discardRestarted(upfSession{node: node, addr: node.ResolveNodeIdToIp().String()}, time.Time{})
 	}
 }
 
 // discardRestarted discards the claims held for the point of interception serving session's
 // node, reports a discard that dropped anything, and says what it concluded about the node.
-func (s *subsystem) discardRestarted(session upfSession) restartMatch {
+// recovery is the restarted node's recovery timestamp, zero for a node that stopped answering.
+func (s *subsystem) discardRestarted(session upfSession, recovery time.Time) restartMatch {
 	if s.triggers == nil {
 		return restartNotAtPOI
 	}
-	n, match := s.triggers.forgetRestartedPOI(session)
+	n, match := s.triggers.forgetRestartedPOI(session, recovery)
 	if n > 0 && s.reporter != nil {
 		// NE-level and countable, naming no warrant: which interceptions were lost is
 		// the ADMF's to work out from its own provisioning, and this element cannot
@@ -2072,6 +2085,15 @@ func (r *triggerRegistry) plan(
 			continue
 		}
 
+		// A session the node acknowledged before its last recorded restart carries the SEID the
+		// previous incarnation assigned, which the restarted node does not hold. Its restoration
+		// re-establishes it, and the answer, acknowledged by the current incarnation, brings it
+		// back here. Claimed now, the trigger would detect on nothing, and the claim would make
+		// that answer skip the trigger it should install.
+		if at, restarted := r.restartedAt[nodeKey]; restarted && u.acknowledgedAt.Unix() != at.Unix() {
+			continue
+		}
+
 		for _, t := range tasks {
 			// Where this warrant's content goes. Resolved per task rather than per
 			// element: the destinations are the task's, and an element substituting its
@@ -2236,13 +2258,23 @@ func (r *triggerRegistry) takeForWarrantExcept(warrant types.XID, keep map[strin
 // interception, and there was nothing to discard — or it cannot tell, because the address
 // either side would be compared by is not known yet. Only the second may hold anything back.
 //
+// A non-zero recovery is recorded for the matched POI before its claims are dropped, so a plan
+// that runs after the drop claims nothing for a session the previous incarnation acknowledged,
+// and a claim made before the record is among those dropped.
+//
 // The lock is taken twice deliberately. matchEndpoint documents needing r.mu and ForgetPOI
 // takes it itself; nothing between the two can invalidate the key, because endpoints and
 // order are written once at construction.
-func (r *triggerRegistry) forgetRestartedPOI(session upfSession) (int, restartMatch) {
+func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.Time) (int, restartMatch) {
 	r.mu.Lock()
 	key, _, ok := r.matchEndpoint(session)
 	ruledOut := !ok && r.canRuleOut(session)
+	if ok && !recovery.IsZero() {
+		if r.restartedAt == nil {
+			r.restartedAt = make(map[string]time.Time)
+		}
+		r.restartedAt[key] = recovery
+	}
 	r.mu.Unlock()
 
 	switch {
