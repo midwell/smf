@@ -304,3 +304,31 @@ func TestATriggerActivatedAfterTheAccountWasAskedForIsNotMissing(t *testing.T) {
 		t.Error("a trigger activated after the account was asked for was taken as purged")
 	}
 }
+
+// A key re-claimed after a ForgetPOI and dropped by a second one before the POI is reconciled names
+// two triggers the POI may hold. A withdrawal of the warrant in that window withdraws both.
+func TestEveryClaimTwoForgetPOIsDiscardedIsWithdrawn(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	s.triggers.ForgetPOI(trigNodeA)
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	s.triggers.ForgetPOI(trigNodeA)
+	installed := poi.elements("ActivateTaskRequest", "xId")
+	if len(installed) != 2 {
+		t.Fatalf("installed %v, want two triggers under one key", installed)
+	}
+
+	s.untriggerWarrant(warrant.XID)
+
+	awaitMessages(t, poi, deactivateTaskRequest, 2)
+	withdrawn := poi.elements(deactivateTaskRequest, "xId")
+	for _, xid := range installed {
+		if !slices.Contains(withdrawn, xid) {
+			t.Errorf("the trigger %s was not withdrawn (withdrew %v)", xid, withdrawn)
+		}
+	}
+}

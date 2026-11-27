@@ -312,11 +312,12 @@ type triggerRegistry struct {
 	// point of interception, keyed by its configured NodeID. plan claims nothing for a session
 	// that node acknowledged before it: see plan.
 	restartedAt map[string]time.Time
-	// discarded holds, by trigger key, the claims ForgetPOI dropped at a POI whose account has
-	// not been taken since. The POI may still hold them, so a withdrawal of their warrant or
-	// session withdraws them too (see take). A reconciliation that takes the account drops
-	// them: what the POI still holds of them is an orphan in that account.
-	discarded map[string]installedTrigger
+	// discarded holds, by pendingKey, the claims ForgetPOI dropped at a POI whose account has
+	// not been taken since: every one, since a key re-claimed and dropped again names a second
+	// trigger. The POI may still hold them, so a withdrawal of their warrant or session
+	// withdraws them too (see take). A reconciliation that takes the account drops them: what
+	// the POI still holds of them is an orphan in that account.
+	discarded map[string]discardedClaim
 	// activating holds the XIDs claimed by plan whose ActivateTask has not been answered yet.
 	// A POI can apply a withdrawal sent meanwhile before the activation, so its answer that the
 	// task does not exist says nothing about whether the POI holds it afterwards: see deactivate.
@@ -357,6 +358,12 @@ type installedTrigger struct {
 	// activatedSeq is the registry sequence number at which the POI accepted the trigger's
 	// activation, zero until it has. See noteTaskHealth.
 	activatedSeq uint64
+}
+
+// discardedClaim is one claim ForgetPOI dropped: its trigger key and the XID installed under it.
+type discardedClaim struct {
+	key string
+	xid types.XID
 }
 
 // pendingWithdrawal is one trigger whose removal has been attempted and not
@@ -2551,9 +2558,10 @@ func (r *triggerRegistry) ForgetPOI(nodeID string) int {
 		// answering is told when the trigger's warrant or session goes before it is
 		// reconciled.
 		if r.discarded == nil {
-			r.discarded = make(map[string]installedTrigger)
+			r.discarded = make(map[string]discardedClaim)
 		}
-		r.discarded[key] = r.installed[key]
+		xid := r.installed[key].xid
+		r.discarded[pendingKey(key, xid)] = discardedClaim{key: key, xid: xid}
 		delete(r.installed, key)
 		forgotten++
 	}
@@ -2582,9 +2590,9 @@ func (r *triggerRegistry) markReconciledSince(nodeID string, forgotten uint64) b
 		return false
 	}
 	e.markReconciled()
-	for key := range r.discarded {
-		if _, _, keyNode, ok := parseTriggerKey(key); ok && keyNode == nodeID {
-			delete(r.discarded, key)
+	for pkey, discarded := range r.discarded {
+		if _, _, keyNode, ok := parseTriggerKey(discarded.key); ok && keyNode == nodeID {
+			delete(r.discarded, pkey)
 		}
 	}
 
@@ -2620,13 +2628,12 @@ func (r *triggerRegistry) take(match func(warrant, session, nodeID string) bool)
 	}
 	// And the claims ForgetPOI discarded, which the POI may still hold. One it does not hold is
 	// answered 2020, which completes the withdrawal.
-	for key, discarded := range r.discarded {
-		warrant, session, nodeID, ok := parseTriggerKey(key)
+	for pkey, discarded := range r.discarded {
+		warrant, session, nodeID, ok := parseTriggerKey(discarded.key)
 		if !ok || !match(warrant, session, nodeID) {
 			continue
 		}
-		delete(r.discarded, key)
-		pkey := pendingKey(key, discarded.xid)
+		delete(r.discarded, pkey)
 		if _, owned := r.pending[pkey]; owned {
 			continue
 		}
