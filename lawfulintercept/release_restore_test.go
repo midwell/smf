@@ -4,6 +4,8 @@
 package lawfulintercept
 
 import (
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +184,97 @@ func TestAFailedReleaseReportsEachContentWarrantItStopped(t *testing.T) {
 	select {
 	case r := <-reports:
 		t.Errorf("reported %+v as well", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// The production reporter says whether the LIPF took a report, which is what makes the retry
+// reachable.
+var _ taskIssueSender = (*x1.Reporter)(nil)
+
+// failingFirstReporter refuses its first report, as an ADMF that is unreachable does, and takes
+// the rest; each attempt is handed to the test.
+type failingFirstReporter struct {
+	attempts chan error
+	calls    atomic.Int32
+}
+
+func (f *failingFirstReporter) NotifyTask(string, string, string) {}
+
+func (f *failingFirstReporter) ReportTaskIssue(string, string, string) error {
+	var err error
+	if f.calls.Add(1) == 1 {
+		err = errors.New("the ADMF did not answer")
+	}
+	f.attempts <- err
+
+	return err
+}
+
+// A failed release's report the LIPF did not take is sent again when the release fails again,
+// and once it has been taken it is not.
+func TestAFailedReleaseReportTheLIPFDidNotTakeIsSentAgain(t *testing.T) {
+	sub := triggerSubsystem(t, newFakePOI(t))
+	reporter := &failingFirstReporter{attempts: make(chan error, 4)}
+	sub.taskReporter = reporter
+	if !sub.store.Activate(types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}) {
+		t.Fatal("activating the warrant")
+	}
+	active.Store(sub)
+	t.Cleanup(func() { active.Store(nil) })
+
+	sc := pooledSession(t, testSUPI, 1)
+	sc.Tunnel = nil
+	failRelease := func() {
+		sc.SMLock.Lock()
+		sc.LiReleaseReported = true
+		RestoreInterception(sc)
+		sc.SMLock.Unlock()
+	}
+	attempt := func(what string) error {
+		t.Helper()
+		select {
+		case err := <-reporter.attempts:
+			return err
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: no report was attempted", what)
+		}
+
+		return nil
+	}
+
+	failRelease()
+	if err := attempt("the first failure"); err == nil {
+		t.Fatal("the stand-in ADMF took the first report, so this tests nothing")
+	}
+	// The record of what was told is put back once the attempt has returned.
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		sc.SMLock.Lock()
+		counted := sc.LiContentLostReported[testXIDPrimary]
+		sc.SMLock.Unlock()
+		if !counted {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a report the LIPF did not take is still counted as told")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	failRelease()
+	if err := attempt("the second failure"); err != nil {
+		t.Fatalf("the second report failed too: %v", err)
+	}
+
+	failRelease()
+	select {
+	case err := <-reporter.attempts:
+		t.Errorf("a report already taken was sent again (%v)", err)
 	case <-time.After(200 * time.Millisecond):
 	}
 }

@@ -1510,7 +1510,8 @@ func RestoreInterception(sc *smfctx.SMContext) {
 // registry: there were no triggers to withdraw, and plan's fault for that was reported already.
 //
 // Once per warrant and session: a release that fails again, on this or another failure branch,
-// describes the same loss. A non-terminating fault, because the warrant's provisioning and its
+// describes the same loss. A report the LIPF did not take is not counted, so the next failure
+// sends it again. A non-terminating fault, because the warrant's provisioning and its
 // interception of the target's other sessions are intact; no clear follows, as the condition
 // ends only with the session. The reports go off this goroutine, as triggerCCAt's do. Caller
 // holds sc.SMLock.
@@ -1534,9 +1535,14 @@ func (s *subsystem) reportUntriggerable(sc *smfctx.SMContext) {
 	}
 	go func() {
 		for _, t := range tasks {
-			s.reportTaskIssueAs(t.XID, x1.TaskReportNonTerminatingFault, "a session release failed after "+
+			err := s.sendTaskIssueAs(t.XID, x1.TaskReportNonTerminatingFault, "a session release failed after "+
 				"the session's content triggers were withdrawn; the session may still carry traffic and its "+
 				"content is not intercepted")
+			if err != nil {
+				sc.SMLock.Lock()
+				delete(sc.LiContentLostReported, string(t.XID))
+				sc.SMLock.Unlock()
+			}
 		}
 	}()
 }
@@ -2161,6 +2167,27 @@ func (s *subsystem) reportTaskIssueAs(warrant types.XID, reportType, details str
 		return
 	}
 	s.taskReporter.NotifyTask(string(warrant), reportType, details)
+}
+
+// taskIssueSender is a taskIssueReporter that says whether the LIPF took the report, as the x1
+// Reporter does.
+type taskIssueSender interface {
+	ReportTaskIssue(xid, reportType, details string) error
+}
+
+// sendTaskIssueAs is reportTaskIssueAs for a caller that needs to know the report was delivered.
+// A reporter that cannot say is taken at its word, and with none configured there is nobody to
+// tell, so both count as delivered.
+func (s *subsystem) sendTaskIssueAs(warrant types.XID, reportType, details string) error {
+	if s.taskReporter == nil || warrant == "" {
+		return nil
+	}
+	if sender, ok := s.taskReporter.(taskIssueSender); ok {
+		return sender.ReportTaskIssue(string(warrant), reportType, details)
+	}
+	s.taskReporter.NotifyTask(string(warrant), reportType, details)
+
+	return nil
 }
 
 // triggerKey identifies one installed trigger: a warrant, a session, and the UPF
