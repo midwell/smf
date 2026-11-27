@@ -95,8 +95,10 @@ type PDI struct {
 
 // Forwarding Action Rule. 7.5.2.3-1
 type FAR struct {
-	ForwardingParameters  *ForwardingParameters
-	DuplicatingParameters *DuplicatingParameters
+	ForwardingParameters *ForwardingParameters
+	// DuplicatingParameters is not stored with the session, for the reason ApplyAction.Dupl is
+	// not.
+	DuplicatingParameters *DuplicatingParameters `json:"-" yaml:"-" bson:"-"`
 
 	BAR   *BAR
 	State RuleState

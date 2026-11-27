@@ -5,6 +5,7 @@ package context
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	gojson "github.com/goccy/go-json"
@@ -67,5 +68,76 @@ func TestTheLICorrelationSurvivesTheDatastore(t *testing.T) {
 	// And a session without one, as stored by a version that did not keep it, reads back as zero.
 	if read := throughTheDatastore(t, storableSession("li-correlation-ref")); read.LiCorrelation != 0 {
 		t.Errorf("a session stored without a correlation read back with %#x", read.LiCorrelation)
+	}
+}
+
+// duplicatingFAR is a forwarding rule Lawful Interception has set to duplicate.
+func duplicatingFAR() *FAR {
+	return &FAR{
+		FARID:       1,
+		ApplyAction: ApplyAction{Forw: true, Dupl: true},
+		DuplicatingParameters: &DuplicatingParameters{
+			DestinationInterface: DestinationInterface{InterfaceValue: DestinationInterfaceLIFunction},
+		},
+	}
+}
+
+// storedKeys returns every key of a stored document, at any depth.
+func storedKeys(doc any) []string {
+	var keys []string
+	switch v := doc.(type) {
+	case map[string]any:
+		for k, inner := range v {
+			keys = append(keys, k)
+			keys = append(keys, storedKeys(inner)...)
+		}
+	case bson.M:
+		keys = append(keys, storedKeys(map[string]any(v))...)
+	case []any:
+		for _, inner := range v {
+			keys = append(keys, storedKeys(inner)...)
+		}
+	}
+
+	return keys
+}
+
+// The stored session names the subscriber, so it does not say that the subscriber's traffic is
+// duplicated: neither the session document nor the node document it writes beside it carries a
+// FAR's duplication. The FAR in memory keeps it.
+func TestDuplicationIsNotStoredWithTheSession(t *testing.T) {
+	far := duplicatingFAR()
+	pdr := &PDR{PDRID: 1, FAR: far}
+
+	sc := storableSession("li-duplication-ref")
+	sc.Supi = testSupi
+	sc.PFCPContext = map[string]*PFCPSessionContext{
+		"10.1.1.1": {NodeID: *NewNodeID("10.1.1.1"), PDRs: map[uint16]*PDR{1: pdr}, RemoteSEID: 1},
+	}
+
+	nodeDoc := ToBsonMNodeInDB(&DataPathNodeInDB{
+		ULTunnelInfo: &TunnelInfo{PDR: map[string]*PDR{"default": pdr}},
+	})
+	for name, doc := range map[string]any{"session": ToBsonM(sc), "node": nodeDoc} {
+		keys := storedKeys(doc)
+		if !slices.Contains(keys, "ApplyAction") {
+			t.Fatalf("the %s document carries no FAR, so it shows nothing (keys %v)", name, keys)
+		}
+		for _, key := range []string{"Dupl", "DuplicatingParameters"} {
+			if slices.Contains(keys, key) {
+				t.Errorf("the %s document stores %s", name, key)
+			}
+		}
+	}
+
+	read := throughTheDatastore(t, sc)
+	readFAR := read.PFCPContext["10.1.1.1"].PDRs[1].FAR
+	if readFAR.ApplyAction.Dupl || readFAR.DuplicatingParameters != nil || !readFAR.ApplyAction.Forw {
+		t.Errorf("the FAR read back as %+v with %+v, want forwarding without duplication",
+			readFAR.ApplyAction, readFAR.DuplicatingParameters)
+	}
+
+	if !far.ApplyAction.Dupl || far.DuplicatingParameters == nil {
+		t.Error("storing the session cleared the duplication of the FAR in memory")
 	}
 }
