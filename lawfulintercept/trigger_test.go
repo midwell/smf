@@ -1774,8 +1774,13 @@ func TestAKeepaliveAnsweredByTheWrongElementIsReported(t *testing.T) {
 	var reported []error
 	s.triggers.reportUnattributable = func(err error) { reported = append(reported, err) }
 
-	// A keepalive is owed only for a POI this function believes holds its tasking.
-	installOneTrigger(t, s)
+	// A keepalive is owed only for a POI this function believes holds its tasking. The POI
+	// says it holds it: one that left it out of its account would be a POI that purged it,
+	// which the round answers by discarding the claims and reconciling.
+	_, trigger := installOneTrigger(t, s)
+	poi.mu.Lock()
+	poi.holds = []string{string(trigger)}
+	poi.mu.Unlock()
 	for _, e := range s.triggers.endpoints {
 		e.markReconciled()
 	}
@@ -3083,6 +3088,11 @@ func TestAModificationDoesNotWalkTheSessionPool(t *testing.T) {
 			"scanSessions' target match (move it onto its goroutine) — so the SMF's answer " +
 			"to a provisioning function scales with the number of established sessions")
 	}
+
+	// The modification withdraws the trigger of the session the new targets no longer cover.
+	// That withdrawal is let finish against this POI: left running when the POI goes, it
+	// retries against a closed server, and against any later test's POI on the same port.
+	awaitPending(t, s.triggers, 0)
 }
 
 // TestSessionsWithTriggersNamesOnlyThisWarrantsSessions is the bounding read itself. It

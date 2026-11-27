@@ -75,9 +75,18 @@ func TestWhichActivationOutcomesStayOpen(t *testing.T) {
 			poi := newFakePOI(t)
 			s := triggerSubsystem(t, poi)
 			// The withdrawal a failed activation starts must not end it: refused with a code that
-			// is not 2020, and held at its retry until the test is over.
+			// is not 2020, and held at its retry until the test is over. Then it is let finish
+			// against this POI, before the POI goes: released with the POI still refusing, it
+			// would retry without pause against a closed server, and against whichever later
+			// test's fake POI reuses that port.
 			held := make(chan struct{})
-			t.Cleanup(func() { close(held) })
+			t.Cleanup(func() {
+				poi.mu.Lock()
+				poi.refuseOn = ""
+				poi.mu.Unlock()
+				close(held)
+				awaitPending(t, s.triggers, 0)
+			})
 			s.triggers.sleep = func(time.Duration) { <-held }
 
 			poi.mu.Lock()
