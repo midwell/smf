@@ -23,6 +23,8 @@ import (
 	"github.com/wmnsk/go-pfcp/ie"
 	pfcp_message "github.com/wmnsk/go-pfcp/message"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 var initTestSmfConfigOnce sync.Once
@@ -936,5 +938,51 @@ func TestMissingPFCPContextFoldsIntoCreateBatch(t *testing.T) {
 	}
 	if !smContext.HasPendingUPF("127.0.0.2") {
 		t.Error("the still-outstanding UPF was dropped from the batch")
+	}
+}
+
+// An LI modification writes nothing to the session's log, which tags every line with the SUPI,
+// whether it is sent or goes unanswered. A subscriber's own modification logs its procedure before
+// the send and its answer after it; an LI modification has neither, so a "sent" line, or a send
+// failure, on its own would mark the subscriber, and the moment, as intercepted. The same
+// unanswered modification sent for the subscriber logs both lines, so the empty log can only be
+// because the LI one was kept out.
+func TestAnLIModificationWritesNothingToTheSessionsLog(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		forLI bool
+	}{{"for the subscriber", false}, {"for LI", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			upNodeID, smContext, port := unansweredUserPlane(t, context.SmStateActive)
+			core, logs := observer.New(zapcore.DebugLevel)
+			smContext.SubPfcpLog = zap.New(core).Sugar()
+			smContext.SubPduSessLog = smContext.SubPfcpLog
+
+			far := &context.FAR{FARID: 1, State: context.RULE_UPDATE, ApplyAction: context.ApplyAction{Forw: true, Dupl: tc.forLI}}
+			var err error
+			if tc.forLI {
+				err = message.SendPfcpSessionModificationRequestForLI(upNodeID, smContext, []*context.FAR{far}, port)
+			} else {
+				err = message.SendPfcpSessionModificationRequest(upNodeID, smContext,
+					nil, []*context.FAR{far}, nil, nil, nil, nil, nil, port)
+			}
+			if err != nil {
+				t.Fatalf("the request was not sent: %v", err)
+			}
+			udp.WaitForAllTransactions()
+
+			if tc.forLI {
+				if n := logs.Len(); n != 0 {
+					t.Errorf("the LI modification wrote %d lines to the session's log, want 0: %v", n, logs.All())
+				}
+
+				return
+			}
+			for _, line := range []string{"sent PFCP Session Modify Request", "PFCP Session Modification send failure"} {
+				if logs.FilterMessageSnippet(line).Len() == 0 {
+					t.Errorf("the subscriber's modification did not log %q, so an empty log for LI shows nothing", line)
+				}
+			}
+		})
 	}
 }

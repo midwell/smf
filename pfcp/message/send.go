@@ -619,7 +619,11 @@ func sendPfcpSessionModificationRequest(
 		}
 	} else {
 		InsertPfcpTxn(pfcpMsg.Sequence(), &upNodeID)
-		eventData := udp.PfcpEventData{LSEID: localSEID, ErrHandler: sessionSendErrorHandler(localSEID, awaited)}
+		errHandler := sessionSendErrorHandler(localSEID, awaited)
+		if forLI {
+			errHandler = liSendErrorHandler
+		}
+		eventData := udp.PfcpEventData{LSEID: localSEID, ErrHandler: errHandler}
 		if err := udp.SendPfcp(pfcpMsg, upaddr, eventData); err != nil {
 			// Reported here, not just logged: a synchronous send failure never reaches
 			// startTxLifeCycle, so nothing else counts it as a failure or refreshes the DNS cache.
@@ -636,7 +640,12 @@ func sendPfcpSessionModificationRequest(
 			return err
 		}
 	}
-	ctx.SubPfcpLog.Infof("sent PFCP Session Modify Request to NodeID[%s]", upNodeID.ResolveNodeIdToIp().String())
+	// Not for LI. The session's logger tags each line with the SUPI, and the subscriber's own
+	// modifications log a procedure before this line and the answer after it; an LI modification
+	// has neither, so this line alone would mark the subscriber, and the moment, as intercepted.
+	if !forLI {
+		ctx.SubPfcpLog.Infof("sent PFCP Session Modify Request to NodeID[%s]", upNodeID.ResolveNodeIdToIp().String())
+	}
 	return nil
 }
 
@@ -832,6 +841,15 @@ func SendHeartbeatResponse(addr *net.UDPAddr, sequenceNumber uint32) error {
 //
 // sessionSendErrorHandler binds a failed request to its session. awaited says whether the request's
 // sender waits on the session's channel for its verdict; a deletion always is.
+// liSendErrorHandler is what a failed LI modification gets in place of sessionSendErrorHandler:
+// the failure is counted, which logs it without naming the session, and nothing else. Nothing
+// waits on the session's channel for it, and the LI sweep reports it unanswered over X1. The
+// session's own handler would log the failure, and that no exchange was waiting, on the session's
+// logger, tagged with the SUPI, which marks the subscriber as intercepted.
+func liSendErrorHandler(msg message.Message, err error) {
+	reportSendFailure(msg, err)
+}
+
 func sessionSendErrorHandler(localSEID uint64, awaited bool) func(message.Message, error) {
 	return func(msg message.Message, err error) {
 		handlePfcpSendError(msg, err, localSEID, true, awaited)
