@@ -284,3 +284,29 @@ func TestARefusedReleaseNamingAnotherSessionIsReportedForThatSession(t *testing.
 			got, requestedID, contextID)
 	}
 }
+
+// A UPF whose acceptance of a failed create arrives after the failure was reported, while the AMF
+// is being told, is triggered by its answer. The rollback, the last point before the context is
+// removed, withdraws the session's triggers again, under the session's lock.
+func TestTheRollbackOfAFailedCreateWithdrawsItsTriggers(t *testing.T) {
+	calls := captureLIFailures(t)
+	f := newRollbackFixture(t)
+	unlocked := 0
+	liUntriggerCC = func(sc *smf_context.SMContext) {
+		if sc.SMLock.TryLock() {
+			sc.SMLock.Unlock()
+			unlocked++
+		}
+		calls.untasked++
+	}
+
+	RollbackFailedCreate(f.smContext)
+
+	if calls.untasked != 1 {
+		t.Errorf("triggers withdrawn %d times, want 1: one claimed by a late acceptance would outlive "+
+			"the context", calls.untasked)
+	}
+	if unlocked != 0 {
+		t.Error("the triggers were withdrawn without the session's SMLock")
+	}
+}
