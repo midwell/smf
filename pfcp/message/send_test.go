@@ -747,6 +747,10 @@ func TestAnLIModificationThatNeverWentOutLeavesNoRecord(t *testing.T) {
 	// No server, so udp.SendPfcp refuses after the request has been built.
 	setTestServer(t, nil)
 
+	// The count is global, and the send's Mark prunes records left by earlier tests once they
+	// are old enough, which under -count would mask the record this test looks for. A sweep
+	// prunes now, and Mark does not prune again within a second of it.
+	lisequence.Expired()
 	before := lisequence.Outstanding()
 	far := &context.FAR{FARID: 1, State: context.RULE_UPDATE, ApplyAction: context.ApplyAction{Forw: true, Dupl: true}}
 
