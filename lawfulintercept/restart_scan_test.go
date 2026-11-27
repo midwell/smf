@@ -91,7 +91,7 @@ func TestAForgetPOIDuringAReconciliationIsNotOverwritten(t *testing.T) {
 
 	var dropped types.XID
 	poi.mu.Lock()
-	poi.delayOn = "GetAllDetailsRequest"
+	poi.delayOn = getAllDetailsRequest
 	poi.delay = func() {
 		// While the POI composes its first account: a session installs a trigger, which the
 		// account will not show, and the POI then stops answering heartbeats.
@@ -105,7 +105,7 @@ func TestAForgetPOIDuringAReconciliationIsNotOverwritten(t *testing.T) {
 
 		// The POI holds the trigger, and says so when it is asked again.
 		poi.mu.Lock()
-		poi.delayOn = "GetAllDetailsRequest"
+		poi.delayOn = getAllDetailsRequest
 		poi.delay = func() {
 			poi.mu.Lock()
 			poi.holds = append(poi.holds, string(dropped))
@@ -192,8 +192,12 @@ func TestAReconciliationDropsTheClaimsAForgetPOIDiscarded(t *testing.T) {
 	}
 }
 
-// deactivateTaskRequest selects the POI's answers to a withdrawal.
-const deactivateTaskRequest = "DeactivateTaskRequest"
+// deactivateTaskRequest and getAllDetailsRequest select the POI's answers to a withdrawal and to a
+// request for its account.
+const (
+	deactivateTaskRequest = "DeactivateTaskRequest"
+	getAllDetailsRequest  = "GetAllDetailsRequest"
+)
 
 // A warrant withdrawn while its trigger's ActivateTask is in flight sends a DeactivateTask that the
 // POI can apply first and answer 2020, and then apply the activation. The activation's answer can
@@ -248,5 +252,55 @@ func TestANoSuchTaskAnswerWhileTheActivationIsOpenIsNotTheEnd(t *testing.T) {
 		if s.triggers.activationOpen(types.XID(xid)) {
 			t.Errorf("the activation of %s is still open after the POI answered it", xid)
 		}
+	}
+}
+
+// A POI that reports what it holds without a trigger this element installed there has purged it:
+// its fail-safe fired, or it restarted unseen. The keepalive round notices and discards this
+// element's account of the POI, so it is reconciled and its live sessions re-triggered.
+func TestATriggerThePOINoLongerReportsIsNoticed(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	endpoint := s.triggers.endpoints[trigNodeA]
+	endpoint.markReconciled()
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+
+	s.triggers.keepaliveRound() // the POI reports holding nothing
+
+	if endpoint.isReconciled() {
+		t.Error("the endpoint is still reconciled after its POI reported holding none of its triggers")
+	}
+	if s.triggers.tasksAt(trigNodeA) {
+		t.Error("the purged trigger is still claimed, so nothing re-installs it")
+	}
+}
+
+// A trigger the POI applied after composing its account is missing from that account and has not
+// been purged.
+func TestATriggerActivatedAfterTheAccountWasAskedForIsNotMissing(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	endpoint := s.triggers.endpoints[trigNodeA]
+	endpoint.markReconciled()
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	other := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d192}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	held := poi.elements("ActivateTaskRequest", "xId")
+
+	poi.mu.Lock()
+	poi.holds = held
+	poi.delayOn = getAllDetailsRequest
+	poi.delay = func() { s.installFor("session-ref-2", []types.InterceptTask{warrant}, other, 8) }
+	poi.mu.Unlock()
+
+	s.triggers.keepaliveRound()
+
+	if !endpoint.isReconciled() {
+		t.Error("a trigger activated after the account was asked for was taken as purged")
 	}
 }

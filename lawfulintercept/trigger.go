@@ -195,7 +195,7 @@ type triggerRegistry struct {
 	// Asked on the keepalive round because that round already contacts every endpoint this
 	// element owes a signal to, and owes one exactly when it holds tasking there — which is
 	// exactly when a task's health is worth asking about.
-	reportTaskHealth func(nodeID string, reported []x1.TaskResponseDetails)
+	reportTaskHealth func(nodeID string, reported []x1.TaskResponseDetails, asked uint64)
 	// reconcile re-establishes what one POI holds. Held as a callback for the same reason
 	// reportTaskHealth is: the registry keeps the endpoints and the cadence, the subsystem
 	// owns what reconciliation means.
@@ -321,6 +321,8 @@ type triggerRegistry struct {
 	// A POI can apply a withdrawal sent meanwhile before the activation, so its answer that the
 	// task does not exist says nothing about whether the POI holds it afterwards: see deactivate.
 	activating map[types.XID]bool
+	// seq orders activations against the accounts the keepalive round asks for. See noteTaskHealth.
+	seq uint64
 }
 
 // installedTrigger is what this CC-TF put at a POI for one (warrant, session, UPF)
@@ -350,6 +352,9 @@ type installedTrigger struct {
 	// warrant's, which is why they are held per trigger and not per task.
 	seid        uint64
 	correlation uint64
+	// activatedSeq is the registry sequence number at which the POI accepted the trigger's
+	// activation, zero until it has. See noteTaskHealth.
+	activatedSeq uint64
 }
 
 // pendingWithdrawal is one trigger whose removal has been attempted and not
@@ -896,8 +901,9 @@ func (r *triggerRegistry) keepaliveRound() {
 				return
 			}
 
+			asked := r.askSeq()
 			if reported, err := endpoint.req.ReportedTasks(); err == nil {
-				r.reportTaskHealth(nodeID, reported)
+				r.reportTaskHealth(nodeID, reported, asked)
 			}
 		}(nodeID, endpoint)
 	}
@@ -1041,7 +1047,7 @@ func (s *subsystem) reconcileEndpoint(nodeID string, endpoint *upfEndpoint) {
 	// This account is judged like any other. At start-up it almost never says anything —
 	// this process has installed nothing yet, so it holds nothing to be answerable for —
 	// which is precisely why the same judgement must run on the keepalive round.
-	s.noteTaskHealth(nodeID, reported)
+	s.noteTaskHealth(nodeID, reported, 0)
 
 	var orphans []withdrawal
 	for _, task := range reported {
@@ -1191,9 +1197,24 @@ func (s *subsystem) servedByCurrentIncarnation(sc *smfctx.SMContext, nodeID stri
 // A trigger already on its way out is exempt: it is meant to stop. Describe() renders the POI's own
 // account and is documented never to include a target identifier, which is what lets it be
 // forwarded.
-func (s *subsystem) noteTaskHealth(_ string, reported []x1.TaskResponseDetails) {
+//
+// A trigger missing from the account is one the POI no longer holds: its fail-safe purged it, or
+// it restarted unseen. asked is the registry sequence number taken before the account was asked
+// for, and only triggers whose activation was answered before it are judged, so one the POI
+// applied after composing its account is not missing. Zero judges none. A missing trigger makes
+// this element's account of the POI untrue, so it is discarded as for a POI that stopped
+// answering: the next keepalive round reconciles the POI and re-installs the triggers of its live
+// sessions.
+func (s *subsystem) noteTaskHealth(nodeID string, reported []x1.TaskResponseDetails, asked uint64) {
 	if s.triggers == nil {
 		return
+	}
+
+	if asked != 0 && s.triggers.forgetIfPurged(nodeID, reported, asked) > 0 && s.reporter != nil {
+		s.reporter.NotifyAsync(x1.NEIssueReconcileFailed,
+			"a triggered point of interception no longer holds content triggers this element installed "+
+				"there; its tasking has been discarded, and is re-installed for its live sessions once it "+
+				"has reported what it holds")
 	}
 
 	for _, task := range reported {
@@ -1621,7 +1642,7 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 			// below is the point: no ActivateTask has been sent, so whatever happened
 			// to the CreateDestination, this POI holds no trigger of ours. There is
 			// nothing to withdraw.
-			s.triggers.activationAnswered(p.trigger.XID)
+			s.triggers.activationAnswered(p.key, p.trigger.XID, false)
 			s.triggers.release(p.key)
 			s.reportTaskIssue(p.warrant, "X3 delivery destination could not be provisioned at the UPF")
 			// The first X1 exchange of the sequence, so an answer this element
@@ -1680,7 +1701,7 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 		}
 		// From here a withdrawal of this trigger is sent after the POI answered its activation, so a
 		// 2020 to it means the POI does not hold it.
-		s.triggers.activationAnswered(p.trigger.XID)
+		s.triggers.activationAnswered(p.key, p.trigger.XID, err == nil)
 
 		if err != nil {
 			// What happens to the bookkeeping turns on whether the POI *said* it
@@ -1855,12 +1876,57 @@ func (r *triggerRegistry) activationOpen(xid types.XID) bool {
 	return r.activating[xid]
 }
 
-// activationAnswered records that xid's ActivateTask has been answered, or will not be sent.
-func (r *triggerRegistry) activationAnswered(xid types.XID) {
+// activationAnswered records that xid's ActivateTask, claimed under key, has been answered, or will
+// not be sent, and when the POI accepted it if applied.
+func (r *triggerRegistry) activationAnswered(key string, xid types.XID, applied bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	delete(r.activating, xid)
+	r.seq++
+	if installed, ok := r.installed[key]; ok && applied && installed.xid == xid {
+		installed.activatedSeq = r.seq
+		r.installed[key] = installed
+	}
+}
+
+// askSeq returns the sequence number to judge an account asked for now by.
+func (r *triggerRegistry) askSeq() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.seq++
+
+	return r.seq
+}
+
+// forgetIfPurged discards this element's account of the POI at nodeID, as ForgetPOI does, when
+// that POI's reported tasks leave out a trigger whose activation it accepted before asked, and
+// returns how many claims were dropped.
+func (r *triggerRegistry) forgetIfPurged(nodeID string, reported []x1.TaskResponseDetails, asked uint64) int {
+	held := make(map[types.XID]bool, len(reported))
+	for _, task := range reported {
+		held[types.XID(task.TaskDetails.XID)] = true
+	}
+
+	r.mu.Lock()
+	purged := false
+	for key, installed := range r.installed {
+		_, _, keyNode, ok := parseTriggerKey(key)
+		if ok && keyNode == nodeID && installed.activatedSeq != 0 && installed.activatedSeq < asked &&
+			!held[installed.xid] {
+			purged = true
+
+			break
+		}
+	}
+	r.mu.Unlock()
+
+	if !purged {
+		return 0
+	}
+
+	return r.ForgetPOI(nodeID)
 }
 
 // x1CodeNoSuchTask is TS 103 221-1 table 6.7-3 code 2020, "XID does not exist on
