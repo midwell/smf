@@ -1724,8 +1724,10 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 			}
 		}
 		// From here a withdrawal of this trigger is sent after the POI answered its activation, so a
-		// 2020 to it means the POI does not hold it. Unless no attempt was answered, or the last
-		// answered one followed one that was not: the POI may apply that one yet.
+		// 2020 to it means the POI does not hold it. Unless the last attempt went unanswered, or was
+		// refused with 2010 after one that went unanswered: the POI may apply the unanswered one yet.
+		// An acknowledged attempt means the POI holds the trigger, and a replay refused with another
+		// code means the unanswered attempt before it was not applied, so both close it.
 		if err != nil && (unanswered || !errors.As(err, &refused)) {
 			s.triggers.activationUnanswered(p.trigger.XID)
 		} else {

@@ -165,7 +165,8 @@ type fakePOI struct {
 	hangOn string
 	// activateScript answers successive ActivateTask requests in order, overriding the other
 	// settings for each: "unbindable" answers under another NE identifier (an answer this
-	// element cannot bind, the no-answer class), "refuse" refuses with 3000, "ok" acknowledges.
+	// element cannot bind, the no-answer class), "refuse" refuses with 3000, "exists" refuses
+	// with 2010, "ok" acknowledges.
 	// It is what lets a test say "the first attempt went unanswered and the replay was
 	// refused" without a setting that persists across requests.
 	activateScript []string
@@ -242,6 +243,7 @@ func poiEnvelope(t *testing.T, request []byte, payload string) string {
 const (
 	scriptUnbindable = "unbindable"
 	scriptRefuse     = "refuse"
+	scriptExists     = "exists"
 	scriptOK         = "ok"
 )
 
@@ -280,6 +282,8 @@ func newFakePOI(t *testing.T) *fakePOI {
 				refuse, scriptedMisname = false, "some-other-upf"
 			case scriptRefuse:
 				refuse, refuseCode = true, 3000
+			case scriptExists:
+				refuse, refuseCode = true, x1ErrXIDExists
 			case scriptOK:
 				refuse = false
 			}
