@@ -2461,7 +2461,10 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 		if r.restartedAt == nil {
 			r.restartedAt = make(map[string]time.Time)
 		}
-		r.restartedAt[key] = recovery
+		// The newest restart only: a retry settling an earlier one may run after it.
+		if at, held := r.restartedAt[key]; !held || recovery.After(at) {
+			r.restartedAt[key] = recovery
+		}
 	}
 	r.mu.Unlock()
 
@@ -2634,6 +2637,7 @@ func (r *triggerRegistry) take(match func(warrant, session, nodeID string) bool)
 			continue
 		}
 		delete(r.discarded, pkey)
+		delete(r.unhealthy, discarded.xid)
 		if _, owned := r.pending[pkey]; owned {
 			continue
 		}

@@ -332,3 +332,47 @@ func TestEveryClaimTwoForgetPOIsDiscardedIsWithdrawn(t *testing.T) {
 		}
 	}
 }
+
+// An earlier restart settled after a later one does not replace it: the sessions the later
+// incarnation acknowledged are still the current ones.
+func TestTheNewestRestartIsKept(t *testing.T) {
+	s := triggerSubsystem(t, newFakePOI(t))
+	newer := time.Unix(1_700_003_600, 0)
+	session := upfSession{node: upfNode(trigNodeA), addr: trigNodeA}
+
+	s.triggers.forgetRestartedPOI(session, newer)
+	s.triggers.forgetRestartedPOI(session, newer.Add(-time.Hour))
+
+	s.triggers.mu.Lock()
+	at := s.triggers.restartedAt[trigNodeA]
+	s.triggers.mu.Unlock()
+	if !at.Equal(newer) {
+		t.Errorf("the restart recorded is %v, want the newest, %v", at, newer)
+	}
+}
+
+// What a POI last said about a trigger goes with the trigger, when its withdrawal is taken from
+// the claims a ForgetPOI discarded as when it is taken from the installed ones.
+func TestADiscardedTriggersHealthGoesWithIt(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	installed := poi.elements("ActivateTaskRequest", "xId")
+	if len(installed) != 1 {
+		t.Fatalf("installed %v, want one trigger", installed)
+	}
+	s.triggers.noteUnhealthy(types.XID(installed[0]), warrant.XID, testUnhealthyReason)
+	s.triggers.ForgetPOI(trigNodeA)
+
+	s.triggers.takeForSession("session-ref-1")
+
+	s.triggers.mu.Lock()
+	left := len(s.triggers.unhealthy)
+	s.triggers.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d health entries remain for a trigger being withdrawn", left)
+	}
+}
