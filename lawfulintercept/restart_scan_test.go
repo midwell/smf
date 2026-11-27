@@ -407,3 +407,58 @@ func TestASessionANewerIncarnationAcknowledgedIsTriggered(t *testing.T) {
 
 	awaitMessages(t, poi, "ActivateTaskRequest", 1)
 }
+
+// unhealthyCount is how many triggers the registry holds a POI's last word on.
+func unhealthyCount(s *subsystem) int {
+	s.triggers.mu.Lock()
+	defer s.triggers.mu.Unlock()
+
+	return len(s.triggers.unhealthy)
+}
+
+// installOneAtA installs one trigger at trigNodeA and returns its XID.
+func installOneAtA(t *testing.T, s *subsystem, poi *fakePOI) types.XID {
+	t.Helper()
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	installed := poi.elements("ActivateTaskRequest", "xId")
+	if len(installed) != 1 {
+		t.Fatalf("installed %v, want one trigger", installed)
+	}
+
+	return types.XID(installed[0])
+}
+
+// What a POI last said about a trigger goes when ForgetPOI drops the trigger's claim.
+func TestAForgetPOIDropsAClaimsHealth(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	xid := installOneAtA(t, s, poi)
+	s.triggers.noteUnhealthy(xid, testXIDPrimary, testUnhealthyReason)
+
+	s.triggers.ForgetPOI(trigNodeA)
+
+	if n := unhealthyCount(s); n != 0 {
+		t.Errorf("%d health entries remain after ForgetPOI dropped the claim", n)
+	}
+}
+
+// And when a reconciliation drops the discarded claims at its POI.
+func TestAReconciliationDropsTheHealthOfTheClaimsItClears(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	xid := installOneAtA(t, s, poi)
+	s.triggers.ForgetPOI(trigNodeA)
+	// Recorded after the discard, so only the reconciliation can drop it.
+	s.triggers.noteUnhealthy(xid, testXIDPrimary, testUnhealthyReason)
+
+	if !s.triggers.markReconciledSince(trigNodeA, s.triggers.forgetCount(s.triggers.endpoints[trigNodeA])) {
+		t.Fatal("the endpoint was not marked reconciled")
+	}
+
+	if n := unhealthyCount(s); n != 0 {
+		t.Errorf("%d health entries remain after the reconciliation dropped the discarded claim", n)
+	}
+}

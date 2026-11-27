@@ -1495,7 +1495,8 @@ func UntriggerCC(sc *smfctx.SMContext) {
 // session with no tunnel, not because it was overlooked.
 //
 // The UPF may still forward the session's traffic, so each content warrant covering the
-// session is reported to the LIPF as producing no content for it, once per session.
+// session is reported to the LIPF as producing no content for it, once per session unless the
+// LIPF did not take the report.
 func RestoreInterception(sc *smfctx.SMContext) {
 	sub := active.Load()
 	if sub == nil || sc == nil {
