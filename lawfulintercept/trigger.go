@@ -1442,12 +1442,37 @@ func UntriggerCC(sc *smfctx.SMContext) {
 // coming back, which no path here provides and which is a larger problem than this one.
 // **Do not re-raise the re-install here**: it is absent because it cannot work from a
 // session with no tunnel, not because it was overlooked.
+//
+// The UPF may still forward the session's traffic, so each content warrant covering the
+// session is reported to the LIPF as producing no content for it, as a trigger that could
+// not be installed is.
 func RestoreInterception(sc *smfctx.SMContext) {
 	sub := active.Load()
 	if sub == nil || sc == nil {
 		return
 	}
 	sc.LiReleaseReported = false
+	sub.reportUntriggerable(sc)
+}
+
+// reportUntriggerable reports each content warrant covering sc, a session whose triggers were
+// withdrawn and which has no tunnel to install them on again. Nothing is reported without a
+// registry: there were no triggers to withdraw, and plan's fault for that was reported already.
+// The reports go off this goroutine, as triggerCCAt's do. Caller holds sc.SMLock.
+func (s *subsystem) reportUntriggerable(sc *smfctx.SMContext) {
+	if s.triggers == nil {
+		return
+	}
+	tasks := s.ccTasks(sc)
+	if len(tasks) == 0 {
+		return
+	}
+	go func() {
+		for _, t := range tasks {
+			s.reportTaskIssue(t.XID, "a session release failed after the session's content triggers were "+
+				"withdrawn; the session may still carry traffic and its content is not intercepted")
+		}
+	}()
 }
 
 // triggerCC tasks each serving UPF's CC-POI for each CC warrant covering sc.

@@ -9,6 +9,7 @@ import (
 
 	smfctx "github.com/omec-project/smf/context"
 	"github.com/omec-project/util/li/types"
+	"github.com/omec-project/util/li/x1"
 )
 
 // TestARestoredReleaseIsReportableAgainAndRetasksNothing is the effect the producer's
@@ -128,5 +129,52 @@ func TestRestoreInterceptionPerformsNoX1Work(t *testing.T) {
 
 	if sc.LiReleaseReported {
 		t.Error("the release stayed reported")
+	}
+}
+
+// A release that failed leaves the session up, perhaps forwarding, with its triggers withdrawn
+// and no tunnel to install them on again. Each content warrant covering it is told that it
+// produces no content for the session; a warrant ordering only IRI is not.
+func TestAFailedReleaseReportsEachContentWarrantItStopped(t *testing.T) {
+	sub := triggerSubsystem(t, newFakePOI(t))
+	reports := make(chanTaskReporter, 4)
+	sub.taskReporter = reports
+	for xid, product := range map[types.XID]types.ProductType{
+		testXIDPrimary:   types.ProductCC,
+		testXIDSecondary: types.ProductIRI,
+	} {
+		if !sub.store.Activate(types.InterceptTask{
+			XID:      xid,
+			Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+			Products: []types.ProductType{product},
+			State:    types.TaskActive,
+		}) {
+			t.Fatalf("activating %s", xid)
+		}
+	}
+
+	active.Store(sub)
+	t.Cleanup(func() { active.Store(nil) })
+
+	sc := pooledSession(t, testSUPI, 1)
+	sc.Tunnel = nil
+	sc.LiReleaseReported = true
+
+	sc.SMLock.Lock()
+	RestoreInterception(sc)
+	sc.SMLock.Unlock()
+
+	select {
+	case r := <-reports:
+		if r.xid != testXIDPrimary || r.reportType != x1.TaskReportTerminatingFault {
+			t.Errorf("reported %+v, want a terminating fault for the content warrant %s", r, testXIDPrimary)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the content warrant was not told that the session's content is no longer intercepted")
+	}
+	select {
+	case r := <-reports:
+		t.Errorf("reported %+v as well", r)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
