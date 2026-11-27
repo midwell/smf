@@ -2611,6 +2611,7 @@ func (r *triggerRegistry) ForgetPOI(nodeID string) int {
 		}
 		xid := r.installed[key].xid
 		r.discarded[pendingKey(key, xid)] = discardedClaim{key: key, xid: xid}
+		delete(r.unhealthy, xid)
 		delete(r.installed, key)
 		forgotten++
 	}
@@ -2642,6 +2643,7 @@ func (r *triggerRegistry) markReconciledSince(nodeID string, forgotten uint64) b
 	for pkey, discarded := range r.discarded {
 		if _, _, keyNode, ok := parseTriggerKey(discarded.key); ok && keyNode == nodeID {
 			delete(r.discarded, pkey)
+			delete(r.unhealthy, discarded.xid)
 		}
 	}
 
