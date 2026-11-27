@@ -277,6 +277,11 @@ type SMContext struct {
 	// datastore document is built through a generic map, whose numbers are float64.
 	LiCorrelation uint64 `json:"liCorrelation,omitempty,string" yaml:"liCorrelation" bson:"liCorrelation,omitempty"`
 
+	// LiContentLostReported holds, by warrant XID, the Lawful Interception warrants told that this
+	// session's content is no longer intercepted after a failed release withdrew its triggers,
+	// so each is told once. Transient; not serialized.
+	LiContentLostReported map[string]bool `json:"-" yaml:"-" bson:"-"`
+
 	BPManager *BPManager `json:"bpManager,omitempty" yaml:"bpManager" bson:"bpManager,omitempty"` // ignore
 
 	DNNInfo *SnssaiSmfDnnInfo `json:"dnnInfo,omitempty" yaml:"dnnInfo" bson:"dnnInfo,omitempty"`

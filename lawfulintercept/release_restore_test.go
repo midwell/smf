@@ -133,8 +133,9 @@ func TestRestoreInterceptionPerformsNoX1Work(t *testing.T) {
 }
 
 // A release that failed leaves the session up, perhaps forwarding, with its triggers withdrawn
-// and no tunnel to install them on again. Each content warrant covering it is told that it
-// produces no content for the session; a warrant ordering only IRI is not.
+// and no tunnel to install them on again. Each content warrant covering it is told once, as a
+// non-terminating fault, that it produces no content for the session; a warrant ordering only IRI
+// is not, and a release that fails again tells nobody anything new.
 func TestAFailedReleaseReportsEachContentWarrantItStopped(t *testing.T) {
 	sub := triggerSubsystem(t, newFakePOI(t))
 	reports := make(chanTaskReporter, 4)
@@ -166,12 +167,18 @@ func TestAFailedReleaseReportsEachContentWarrantItStopped(t *testing.T) {
 
 	select {
 	case r := <-reports:
-		if r.xid != testXIDPrimary || r.reportType != x1.TaskReportTerminatingFault {
-			t.Errorf("reported %+v, want a terminating fault for the content warrant %s", r, testXIDPrimary)
+		if r.xid != testXIDPrimary || r.reportType != x1.TaskReportNonTerminatingFault {
+			t.Errorf("reported %+v, want a non-terminating fault for the content warrant %s", r, testXIDPrimary)
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the content warrant was not told that the session's content is no longer intercepted")
 	}
+	// The release is retried and fails again.
+	sc.SMLock.Lock()
+	sc.LiReleaseReported = true
+	RestoreInterception(sc)
+	sc.SMLock.Unlock()
+
 	select {
 	case r := <-reports:
 		t.Errorf("reported %+v as well", r)

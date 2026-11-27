@@ -1495,8 +1495,7 @@ func UntriggerCC(sc *smfctx.SMContext) {
 // session with no tunnel, not because it was overlooked.
 //
 // The UPF may still forward the session's traffic, so each content warrant covering the
-// session is reported to the LIPF as producing no content for it, as a trigger that could
-// not be installed is.
+// session is reported to the LIPF as producing no content for it, once per session.
 func RestoreInterception(sc *smfctx.SMContext) {
 	sub := active.Load()
 	if sub == nil || sc == nil {
@@ -1509,19 +1508,35 @@ func RestoreInterception(sc *smfctx.SMContext) {
 // reportUntriggerable reports each content warrant covering sc, a session whose triggers were
 // withdrawn and which has no tunnel to install them on again. Nothing is reported without a
 // registry: there were no triggers to withdraw, and plan's fault for that was reported already.
-// The reports go off this goroutine, as triggerCCAt's do. Caller holds sc.SMLock.
+//
+// Once per warrant and session: a release that fails again, on this or another failure branch,
+// describes the same loss. A non-terminating fault, because the warrant's provisioning and its
+// interception of the target's other sessions are intact; no clear follows, as the condition
+// ends only with the session. The reports go off this goroutine, as triggerCCAt's do. Caller
+// holds sc.SMLock.
 func (s *subsystem) reportUntriggerable(sc *smfctx.SMContext) {
 	if s.triggers == nil {
 		return
 	}
-	tasks := s.ccTasks(sc)
+	var tasks []types.InterceptTask
+	for _, t := range s.ccTasks(sc) {
+		if sc.LiContentLostReported[string(t.XID)] {
+			continue
+		}
+		if sc.LiContentLostReported == nil {
+			sc.LiContentLostReported = make(map[string]bool)
+		}
+		sc.LiContentLostReported[string(t.XID)] = true
+		tasks = append(tasks, t)
+	}
 	if len(tasks) == 0 {
 		return
 	}
 	go func() {
 		for _, t := range tasks {
-			s.reportTaskIssue(t.XID, "a session release failed after the session's content triggers were "+
-				"withdrawn; the session may still carry traffic and its content is not intercepted")
+			s.reportTaskIssueAs(t.XID, x1.TaskReportNonTerminatingFault, "a session release failed after "+
+				"the session's content triggers were withdrawn; the session may still carry traffic and its "+
+				"content is not intercepted")
 		}
 	}()
 }
