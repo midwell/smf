@@ -132,3 +132,62 @@ func TestAForgetPOIDuringAReconciliationIsNotOverwritten(t *testing.T) {
 		t.Error("the endpoint is not reconciled after an account taken since the ForgetPOI")
 	}
 }
+
+// A POI that stopped answering heartbeats has its claims discarded, but it may still hold the
+// triggers. A warrant withdrawn before that POI is reconciled again is withdrawn there at once,
+// durably, rather than left to the reconciliation or to the POI's own fail-safe.
+func TestAWarrantWithdrawnAfterItsPOIWasForgottenIsWithdrawnThere(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	installed := poi.elements("ActivateTaskRequest", "xId")
+	if len(installed) != 1 {
+		t.Fatalf("installed %v, want one trigger", installed)
+	}
+
+	s.triggers.ForgetPOI(trigNodeA)
+	s.untriggerWarrant(warrant.XID)
+
+	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
+	if got := poi.elements("DeactivateTaskRequest", "xId"); !slices.Equal(got, installed) {
+		t.Errorf("withdrew %v, want the trigger the POI may still hold, %v", got, installed)
+	}
+	awaitPending(t, s.triggers, 0)
+}
+
+// A reconciliation leaves no discarded claim behind: what the POI still holds of them is an orphan
+// in its account, withdrawn as one, and a later withdrawal of their warrant sends nothing more.
+func TestAReconciliationDropsTheClaimsAForgetPOIDiscarded(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+	installed := poi.elements("ActivateTaskRequest", "xId")
+	if len(installed) != 1 {
+		t.Fatalf("installed %v, want one trigger", installed)
+	}
+
+	s.triggers.ForgetPOI(trigNodeA)
+	poi.mu.Lock()
+	poi.holds = installed
+	poi.mu.Unlock()
+	s.reconcileOne()
+	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
+
+	s.untriggerWarrant(warrant.XID)
+	time.Sleep(100 * time.Millisecond)
+	if n := poi.countMessages("DeactivateTaskRequest"); n != 1 {
+		t.Errorf("sent %d withdrawals, want the reconciliation's one", n)
+	}
+	s.triggers.mu.Lock()
+	left := len(s.triggers.discarded)
+	s.triggers.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d discarded claims remain after the POI was reconciled", left)
+	}
+}
