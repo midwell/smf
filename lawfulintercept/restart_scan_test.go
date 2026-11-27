@@ -191,3 +191,62 @@ func TestAReconciliationDropsTheClaimsAForgetPOIDiscarded(t *testing.T) {
 		t.Errorf("%d discarded claims remain after the POI was reconciled", left)
 	}
 }
+
+// deactivateTaskRequest selects the POI's answers to a withdrawal.
+const deactivateTaskRequest = "DeactivateTaskRequest"
+
+// A warrant withdrawn while its trigger's ActivateTask is in flight sends a DeactivateTask that the
+// POI can apply first and answer 2020, and then apply the activation. The activation's answer can
+// reach this element first, and find the withdrawal still pending, so it leaves the trigger to it.
+// That 2020 does not end the withdrawal: the POI is asked again once the activation is answered.
+func TestANoSuchTaskAnswerWhileTheActivationIsOpenIsNotTheEnd(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+	s.triggers.sleep = func(time.Duration) { time.Sleep(10 * time.Millisecond) }
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	upfs := []upfSession{{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}}
+
+	poi.mu.Lock()
+	poi.delayOn = "ActivateTaskRequest"
+	poi.delay = func() {
+		// The activation has reached the POI, not been applied. The warrant is withdrawn, and the
+		// POI answers the withdrawal first: it holds no such task yet. That answer is slow to
+		// arrive.
+		poi.mu.Lock()
+		poi.refuseOn, poi.refuseCode = deactivateTaskRequest, x1CodeNoSuchTask
+		poi.delayOn = deactivateTaskRequest
+		poi.delay = func() { time.Sleep(300 * time.Millisecond) }
+		poi.mu.Unlock()
+
+		s.untriggerWarrant(warrant.XID)
+		// Polled rather than awaited with awaitMessages: this runs on the POI's goroutine.
+		for deadline := time.Now().Add(3 * time.Second); poi.countMessages("DeactivateTaskRequest") == 0; {
+			if time.Now().After(deadline) {
+				t.Error("the withdrawal did not reach the POI")
+
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		// Then the activation is applied: the POI now holds the trigger and answers a withdrawal.
+		poi.mu.Lock()
+		poi.refuseOn = ""
+		poi.mu.Unlock()
+	}
+	poi.mu.Unlock()
+
+	s.installFor("session-ref-1", []types.InterceptTask{warrant}, upfs, 7)
+
+	awaitMessages(t, poi, "DeactivateTaskRequest", 2)
+	awaitPending(t, s.triggers, 0)
+
+	// And once answered, the activation is no longer open: a 2020 from a POI that never applied it
+	// would otherwise be retried for ever.
+	for _, xid := range poi.elements("ActivateTaskRequest", "xId") {
+		if s.triggers.activationOpen(types.XID(xid)) {
+			t.Errorf("the activation of %s is still open after the POI answered it", xid)
+		}
+	}
+}

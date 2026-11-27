@@ -317,6 +317,10 @@ type triggerRegistry struct {
 	// session withdraws them too (see take). A reconciliation that takes the account drops
 	// them: what the POI still holds of them is an orphan in that account.
 	discarded map[string]installedTrigger
+	// activating holds the XIDs claimed by plan whose ActivateTask has not been answered yet.
+	// A POI can apply a withdrawal sent meanwhile before the activation, so its answer that the
+	// task does not exist says nothing about whether the POI holds it afterwards: see deactivate.
+	activating map[types.XID]bool
 }
 
 // installedTrigger is what this CC-TF put at a POI for one (warrant, session, UPF)
@@ -1617,6 +1621,7 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 			// below is the point: no ActivateTask has been sent, so whatever happened
 			// to the CreateDestination, this POI holds no trigger of ours. There is
 			// nothing to withdraw.
+			s.triggers.activationAnswered(p.trigger.XID)
 			s.triggers.release(p.key)
 			s.reportTaskIssue(p.warrant, "X3 delivery destination could not be provisioned at the UPF")
 			// The first X1 exchange of the sequence, so an answer this element
@@ -1673,6 +1678,9 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 				}
 			}
 		}
+		// From here a withdrawal of this trigger is sent after the POI answered its activation, so a
+		// 2020 to it means the POI does not hold it.
+		s.triggers.activationAnswered(p.trigger.XID)
 
 		if err != nil {
 			// What happens to the bookkeeping turns on whether the POI *said* it
@@ -1817,7 +1825,17 @@ func (s *subsystem) deactivate(pending []withdrawal) {
 				continue
 			}
 
-			if err := endpoint.req.DeactivateTask(w.xid); err != nil && !withdrawalComplete(err) {
+			// Read before the request is sent: a 2020 is an answer about the POI after
+			// whatever it applied first, and an activation not yet answered may be applied
+			// after this withdrawal. Then the POI is asked again once that one has been.
+			activating := s.triggers.activationOpen(w.xid)
+			err := endpoint.req.DeactivateTask(w.xid)
+			if activating && withdrawalComplete(err) {
+				remaining = append(remaining, w)
+
+				continue
+			}
+			if err != nil && !withdrawalComplete(err) {
 				remaining = append(remaining, w)
 				s.reportWithdrawalFailure(w.key, err)
 
@@ -1827,6 +1845,22 @@ func (s *subsystem) deactivate(pending []withdrawal) {
 		}
 		pending = remaining
 	}
+}
+
+// activationOpen reports whether xid's ActivateTask may still be sent or is unanswered.
+func (r *triggerRegistry) activationOpen(xid types.XID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.activating[xid]
+}
+
+// activationAnswered records that xid's ActivateTask has been answered, or will not be sent.
+func (r *triggerRegistry) activationAnswered(xid types.XID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	delete(r.activating, xid)
 }
 
 // x1CodeNoSuchTask is TS 103 221-1 table 6.7-3 code 2020, "XID does not exist on
@@ -2159,6 +2193,10 @@ func (r *triggerRegistry) plan(
 			r.installed[key] = installedTrigger{
 				xid: xid, warrant: t.XID, seid: u.seid, correlation: correlation,
 			}
+			if r.activating == nil {
+				r.activating = make(map[types.XID]bool)
+			}
+			r.activating[xid] = true
 			planned = append(planned, plannedTrigger{
 				endpoint:  endpoint,
 				key:       key,
