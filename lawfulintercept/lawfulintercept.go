@@ -1582,11 +1582,12 @@ func (s *subsystem) modifySession(sc *smfctx.SMContext) {
 		return
 	}
 	if err := sessionModifier(sc); err != nil {
-		// **A send that failed is an outcome, and is not discarded.** Normal PFCP handling
-		// surfaces the failure of a modification the datapath *answers*, not of one that
-		// never left: no sequence number was recorded, so no response can arrive, and
-		// nothing sweeps for a modification that was never sent. The element has already
-		// recorded the duplication as applied.
+		// **A send that failed is an outcome, and is not discarded.** A request that was built
+		// and did not reach the user plane, in native or adapter mode, is handed to
+		// ModificationAnswered as unanswered and retried there, and never returns here. What
+		// returns here failed before that: no PFCP context for the UPF, or a request that
+		// could not be built. No response can arrive for it and nothing sweeps for it, and the
+		// element has already recorded the duplication as applied.
 		//
 		// Reported rather than retried, and the asymmetry with the answer path is
 		// deliberate: this runs with sc.SMLock held, from the paths that derive

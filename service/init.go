@@ -204,6 +204,9 @@ func (smf *SMF) Start() {
 		adapter.TriggerCC = lawfulintercept.TriggerCC
 		// And the answer to this element's own PFCP modifications, for the same reason.
 		adapter.LIModificationAnswered = lawfulintercept.ModificationAnswered
+		// And a modification that never reached the user plane, in either mode, which takes the
+		// same retry and report.
+		message.LIModificationAnswered = lawfulintercept.ModificationAnswered
 		// And the sessions the datastore serves back after a restart, which no warrant's scan
 		// can have found. The context package may not import lawfulintercept either.
 		smfContext.SessionRestored = lawfulintercept.SessionRestored

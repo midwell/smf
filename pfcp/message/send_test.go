@@ -6,11 +6,13 @@ package message_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -717,11 +719,15 @@ func TestAModificationThatNeverWentOutLeavesItsRulesAsTheyWere(t *testing.T) {
 	}
 }
 
-// An LI modification is recorded by sequence number before it is sent, because with the UPF
-// adapter its answer is handled before the send returns. One that never went out has no answer
-// coming, so its record goes with the failed send: otherwise the sweep would find it unanswered
-// and re-send a modification whose failure the caller has already reported.
-func TestAnLIModificationThatNeverWentOutLeavesNoRecord(t *testing.T) {
+// An LI modification that never reaches the user plane is handed to LI as unanswered, in native and
+// in adapter mode alike, so it takes the retry and the warrant-scoped report an unanswered one
+// takes. Before, it was taken back and the caller sent one element-level report naming no warrant:
+// no retry, and nothing a LIPF could attribute, while the element held the duplication as applied.
+//
+// Its record goes with it, so the sweep does not hand it over a second time, and its FAR is left as
+// the build left it: LI's re-send re-marks the FARs the build cleared, and one put back to
+// RULE_UPDATE would be skipped by that re-send, which would then send nothing.
+func TestAnLIModificationThatNeverWentOutIsHandedToLIAsUnanswered(t *testing.T) {
 	const upNodeIDStr = "127.0.0.1"
 
 	initTestSmfConfig()
@@ -736,33 +742,77 @@ func TestAnLIModificationThatNeverWentOutLeavesNoRecord(t *testing.T) {
 		t.Fatalf("building a logger: %v", err)
 	}
 
-	smContext := &context.SMContext{
-		PFCPContext: map[string]*context.PFCPSessionContext{
-			upNodeIDStr: {NodeID: upNodeID, LocalSEID: 21, RemoteSEID: 22},
-		},
-		SubPduSessLog: log.Sugar(),
-		SubPfcpLog:    log.Sugar(),
-	}
+	for _, mode := range []struct {
+		name    string
+		adapter bool
+		rt      http.RoundTripper
+	}{
+		{name: "native, the socket refuses"},
+		{name: "adapter, the POST fails", adapter: true, rt: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("adapter unreachable")
+		})},
+		{name: "adapter, the adapter refuses", adapter: true, rt: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error",
+				Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+		})},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			smContext := &context.SMContext{
+				PFCPContext: map[string]*context.PFCPSessionContext{
+					upNodeIDStr: {NodeID: upNodeID, LocalSEID: 21, RemoteSEID: 22},
+				},
+				SubPduSessLog: log.Sugar(),
+				SubPfcpLog:    log.Sugar(),
+			}
+			// No server, so udp.SendPfcp refuses after the request has been built.
+			setTestServer(t, nil)
+			if mode.adapter {
+				factory.SmfConfig.Configuration.EnableUpfAdapter = true
+				prevRT := http.DefaultTransport
+				http.DefaultTransport = mode.rt
+				t.Cleanup(func() {
+					factory.SmfConfig.Configuration.EnableUpfAdapter = false
+					http.DefaultTransport = prevRT
+				})
+			}
 
-	// No server, so udp.SendPfcp refuses after the request has been built.
-	setTestServer(t, nil)
+			var handed []lisequence.Request
+			prev := message.LIModificationAnswered
+			message.LIModificationAnswered = func(req lisequence.Request, cause uint8, answered bool) {
+				if answered || cause != 0 {
+					t.Errorf("handed over as answered (cause %d, answered %v)", cause, answered)
+				}
+				handed = append(handed, req)
+			}
+			t.Cleanup(func() { message.LIModificationAnswered = prev })
 
-	// The count is global, and the send's Mark prunes records left by earlier tests once they
-	// are old enough, which under -count would mask the record this test looks for. A sweep
-	// prunes now, and Mark does not prune again within a second of it.
-	lisequence.Expired()
-	before := lisequence.Outstanding()
-	far := &context.FAR{FARID: 1, State: context.RULE_UPDATE, ApplyAction: context.ApplyAction{Forw: true, Dupl: true}}
+			// The count is global, and the send's Mark prunes records left by earlier tests once
+			// they are old enough, which under -count would mask the record this test looks for. A
+			// sweep prunes now, and Mark does not prune again within a second of it.
+			lisequence.Expired()
+			before := lisequence.Outstanding()
+			far := &context.FAR{FARID: 1, State: context.RULE_UPDATE, ApplyAction: context.ApplyAction{Forw: true, Dupl: true}}
 
-	if err := message.SendPfcpSessionModificationRequestForLI(upNodeID, smContext, []*context.FAR{far}, 8806); err == nil {
-		t.Fatal("a modification the socket refused was reported as sent")
-	}
-
-	if after := lisequence.Outstanding(); after != before {
-		t.Errorf("LI modifications awaiting an answer went from %d to %d after a send that never "+
-			"went out; the sweep would re-send it", before, after)
+			if err := message.SendPfcpSessionModificationRequestForLI(upNodeID, smContext, []*context.FAR{far}, 8806); err != nil {
+				t.Errorf("a modification handed to LI was also returned as failed: %v", err)
+			}
+			if len(handed) != 1 || handed[0].SEID != 21 || handed[0].NodeID != upNodeIDStr || !handed[0].Duplicating {
+				t.Errorf("LI was handed %+v, want the one request for SEID 21 at %s, duplicating", handed, upNodeIDStr)
+			}
+			if after := lisequence.Outstanding(); after != before {
+				t.Errorf("LI modifications awaiting an answer went from %d to %d; the sweep would hand it "+
+					"over again", before, after)
+			}
+			if far.State == context.RULE_UPDATE {
+				t.Error("the FAR was put back to RULE_UPDATE, so LI's re-send would carry nothing")
+			}
+		})
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // pendingRequestsFor counts the bookkeeping entries naming this user plane.
 func pendingRequestsFor(nodeID context.NodeID) int {

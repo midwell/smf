@@ -490,6 +490,17 @@ func SendAwaitedPfcpSessionModificationRequest(
 		removePDR, removeFAR, removeQER, upfPort, true, false)
 }
 
+// LIModificationAnswered is the Lawful Interception hook told of an LI modification that never
+// reached the user plane, as unanswered (cause 0, answered false). Nil unless LI is wired, and
+// assigned by the service wiring, because this package may not import lawfulintercept.
+//
+// A modification that did not leave is the same fact to LI as one that went unanswered: the
+// element recorded the duplication as applied when it built the request, and nothing else will
+// send it again. Handed over here, it takes the path an unanswered one takes, the same in native
+// and adapter mode: re-sent, and after the last attempt reported against the warrants covering the
+// session.
+var LIModificationAnswered func(req lisequence.Request, cause uint8, answered bool)
+
 // SendPfcpSessionModificationRequestForLI sends a modification on behalf of Lawful
 // Interception, and records the sequence number it used so the response can be told
 // apart from the answer to a modification the session's own procedures sent.
@@ -558,8 +569,10 @@ func sendPfcpSessionModificationRequest(
 		// would find nothing to do, and a refused activation would never be retried.
 		//
 		// Recorded before the send, because with the UPF adapter the answer is handled before
-		// the send returns, and taken back if the send fails: a modification that is not sent
-		// leaves no record awaiting an answer that cannot come. Its caller reports the failure.
+		// the send returns. A modification that does not reach the user plane leaves no record
+		// awaiting an answer that cannot come: one built is handed to LI as unanswered
+		// (liNotSent), and one that failed before that is taken back here and its caller reports
+		// the failure.
 		lisequence.Mark(seqNum, lisequence.Request{
 			SEID:        pfcpContext.LocalSEID,
 			NodeID:      upNodeIDStr,
@@ -570,6 +583,20 @@ func sendPfcpSessionModificationRequest(
 				lisequence.Take(seqNum)
 			}
 		}()
+	}
+
+	// liNotSent hands an LI modification that did not reach the user plane to LI's outcome path,
+	// and reports whether it did: then the failure is LI's to retry and report, the rule states are
+	// left as the build left them (a re-send re-marks them), and the caller is told nothing failed.
+	liNotSent := func() bool {
+		if !forLI || LIModificationAnswered == nil {
+			return false
+		}
+		if req, ok, first := lisequence.Take(seqNum); ok && first {
+			LIModificationAnswered(req, 0, false)
+		}
+
+		return true
 	}
 
 	// The builder marks every rule it is handed as applied while it builds, so a request that then
@@ -600,6 +627,9 @@ func sendPfcpSessionModificationRequest(
 			// Counted here as on the native branch: the adapter POST failed, so the request never
 			// reached the user plane and no transaction goroutine will report it.
 			reportSendFailure(pfcpMsg, err)
+			if liNotSent() {
+				return nil
+			}
 			return err
 		} else {
 			defer func() {
@@ -614,6 +644,11 @@ func sendPfcpSessionModificationRequest(
 				// dispatch the response, so this N4 exchange failed with no response coming. Counted
 				// here, as the heartbeat/association adapter paths count their reply failures.
 				reportSendFailure(pfcpMsg, err)
+				// An answer the response path did read has taken the record already, and this
+				// hands nothing over twice.
+				if liNotSent() {
+					return nil
+				}
 				return err
 			}
 		}
@@ -635,6 +670,9 @@ func sendPfcpSessionModificationRequest(
 			// correlates by SEID and never reads this map, so the entry the line above makes is
 			// unread on the success path too.
 			FetchPfcpTxn(pfcpMsg.Sequence())
+			if liNotSent() {
+				return nil
+			}
 			restoreRuleStates()
 
 			return err
