@@ -610,3 +610,41 @@ func TestANarrowingModificationWithdrawsADiscardedClaim(t *testing.T) {
 	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
 	awaitPending(t, s.triggers, 0)
 }
+
+// An install sends the warrant's label and destinations as they are when it runs, not as plan
+// captured them: a relabel queued ahead of it left this trigger to it.
+func TestAnInstallSendsTheLabelTheWarrantHasWhenItRuns(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	before := types.InterceptTask{
+		XID:       testXIDPrimary,
+		Targets:   []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products:  []types.ProductType{types.ProductCC},
+		ProductID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		State:     types.TaskActive,
+	}
+	after := before
+	after.ProductID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	if !s.store.Activate(before) {
+		t.Fatal("activating the warrant")
+	}
+
+	// The warrant's queue is busy, so the install plan queues waits behind it.
+	release := make(chan struct{})
+	s.triggers.dispatchForWarrant(before.XID, func() { <-release })
+
+	sc := sessionServedBy(testSUPI, trigNodeA)
+	sc.SMLock.Lock()
+	s.triggerCC(sc)
+	sc.SMLock.Unlock()
+
+	s.store.Activate(after)
+	close(release)
+
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+	if got := poi.elements("ActivateTaskRequest", "productID"); len(got) != 1 || got[0] != string(after.ProductID) {
+		t.Errorf("the activation carried productID %v, want [%s], the label the warrant had when it was sent",
+			got, after.ProductID)
+	}
+}
