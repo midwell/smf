@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
+// SPDX-License-Identifier: Apache-2.0
+
+package lawfulintercept
+
+import (
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	smfctx "github.com/omec-project/smf/context"
+	"github.com/omec-project/smf/pfcp/lisequence"
+	"github.com/omec-project/util/li/types"
+	"github.com/wmnsk/go-pfcp/ie"
+)
+
+// countingModifier installs a session modifier that behaves as the send does, clearing the marker
+// of every FAR it carries, and counts the modifications.
+func countingModifier(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	sessionModifier = func(sc *smfctx.SMContext) error {
+		n.Add(1)
+		forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_CREATE })
+
+		return nil
+	}
+
+	return &n
+}
+
+func reqOf(sc *smfctx.SMContext, duplicating bool) lisequence.Request {
+	return lisequence.Request{SEID: sc.PFCPContext[trigNodeA].LocalSEID, NodeID: trigNodeA, Duplicating: duplicating}
+}
+
+// giveUp makes the element give up on req, by the route the given answer takes.
+func giveUp(sub *subsystem, req lisequence.Request, answer func()) {
+	for range maxModificationAttempts {
+		answer()
+		sub.resends.Wait()
+	}
+}
+
+func ccTaskFor(supi string) types.InterceptTask {
+	return types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: supi}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}
+}
+
+// A withdrawal refused at a UPF already given up on is reported, though it is not retried: no
+// warrant covers the session once withdrawn, so no task fault can carry it, and duplication may
+// be continuing without authority.
+func TestAWithdrawalRefusedAfterAGivenUpActivationIsReported(t *testing.T) {
+	sub, admf, _ := outcomeFixture(t)
+	countingModifier(t)
+	sc := duplicatingSession(t)
+	giveUp(sub, reqOf(sc, true), func() { ModificationAnswered(reqOf(sc, true), ie.CauseRequestRejected, true) })
+
+	ModificationAnswered(reqOf(sc, false), ie.CauseRequestRejected, true)
+	sub.resends.Wait()
+
+	if got := admf.await(t, "taskingWithdrawalFailed"); !strings.Contains(strings.Join(got, "\n"), "taskingWithdrawalFailed") {
+		t.Errorf("the refused withdrawal was not reported:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// A modification given up on is sent again on a timer, at most once a minute, so a UPF that
+// recovers without restarting gets the owed FARs and the fault clears.
+func TestAGivenUpModificationIsRetriedOnATimer(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	sent := countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+	giveUp(sub, req, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
+	before := sent.Load()
+
+	sub.retryGivenUp(time.Now().Add(givenUpRetryInterval / 2))
+	sub.resends.Wait()
+	if n := sent.Load() - before; n != 0 {
+		t.Fatalf("retried %d times within a minute of giving up", n)
+	}
+
+	sub.retryGivenUp(time.Now().Add(givenUpRetryInterval + time.Second))
+	sub.resends.Wait()
+	if n := sent.Load() - before; n != 1 {
+		t.Fatalf("retried %d times a minute after giving up, want once", n)
+	}
+
+	ModificationAnswered(req, ie.CauseRequestAccepted, true)
+	if sub.givenUp(req) {
+		t.Error("the retry applied and the given-up state remained")
+	}
+}
+
+// A change to the warrants covering a session re-derives its duplication, and what was given up on
+// under the earlier tasking is forgotten: the pass's modification is a new one, retried in full,
+// and a later warrant does not inherit the earlier fault.
+func TestAWarrantChangeForgetsTheGivenUpState(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+	giveUp(sub, req, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
+
+	task := ccTaskFor("262019876543210")
+	if !sub.store.Activate(task) {
+		t.Fatal("activating the warrant")
+	}
+	sub.reportStartOfInterception(task, nil)
+	sub.scans.Wait()
+
+	if sub.givenUp(req) {
+		t.Error("a new warrant covering the session inherited the given-up state")
+	}
+}
+
+// A re-send that finds nothing to send forgets its attempts: they belong to a modification that
+// another path has sent.
+func TestAResendThatFindsNothingForgetsItsAttempts(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+	sub.attemptsFor(req)
+
+	// Still owed: another path will send it.
+	sc.SMLock.Lock()
+	forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_UPDATE })
+	sc.SMLock.Unlock()
+	sub.resend(req)
+
+	sub.modMu.Lock()
+	n := sub.modAttempts[keyOf(req)]
+	sub.modMu.Unlock()
+	if n != 0 {
+		t.Errorf("%d attempts still counted after a re-send that sent nothing", n)
+	}
+}
+
+// A session whose PFCP session is being deleted while a retry waits is the release's: the retry
+// sends nothing and reports nothing, and a give-up leaves nothing owed on it.
+func TestARetryForASessionBeingReleasedIsDropped(t *testing.T) {
+	sub, admf, _ := outcomeFixture(t)
+	sent := countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+
+	duringRetryWait = func(lisequence.Request) {
+		sc.SMLock.Lock()
+		sc.SMContextState = smfctx.SmStatePfcpRelease
+		sc.SMLock.Unlock()
+	}
+	t.Cleanup(func() { duringRetryWait = nil })
+
+	ModificationAnswered(req, ie.CauseRequestRejected, true)
+	sub.resends.Wait()
+
+	if n := sent.Load(); n != 0 {
+		t.Errorf("the retry sent %d modifications for a session being released", n)
+	}
+	if got := admf.received(); len(got) != 0 {
+		t.Errorf("the dropped retry was reported:\n%s", strings.Join(got, "\n"))
+	}
+
+	sub.noteModificationFailed(req, notAppliedDetail(req))
+	sub.leaveForTheNextPass(req)
+	sc.SMLock.Lock()
+	owed := farUpdateOwed(sc)
+	sc.SMLock.Unlock()
+	if owed {
+		t.Error("a give-up left FARs owed on a session being released")
+	}
+}
+
+// A give-up's marking that runs after a modification applied, or after a warrant change re-derived
+// the session, marks nothing: there is nothing owed.
+func TestALateGiveUpMarksNothingThatApplied(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+
+	sub.noteModificationFailed(req, notAppliedDetail(req))
+	ModificationAnswered(req, ie.CauseRequestAccepted, true)
+	sub.leaveForTheNextPass(req)
+
+	sc.SMLock.Lock()
+	owed := farUpdateOwed(sc)
+	sc.SMLock.Unlock()
+	if owed {
+		t.Error("a give-up marked FARs owed after a modification for them applied")
+	}
+}

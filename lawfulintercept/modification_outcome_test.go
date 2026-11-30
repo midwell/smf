@@ -254,7 +254,11 @@ func TestARefusedWithdrawalIsNotBelieved(t *testing.T) {
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if joined := strings.Join(admf.received(), "\n"); strings.Contains(joined, "duplicationRefused") {
+		// Under its own condition, taskingWithdrawalFailed, and not duplicationRefused.
+		if joined := strings.Join(admf.received(), "\n"); strings.Contains(joined, "taskingWithdrawalFailed") {
+			if strings.Contains(joined, "duplicationRefused") {
+				t.Errorf("a refused withdrawal was reported as a refused duplication:\n%s", joined)
+			}
 			if !strings.Contains(joined, "withdrawn") && !strings.Contains(joined, "authority") {
 				t.Errorf("the report does not distinguish a refused withdrawal from a refused "+
 					"activation; they need opposite actions:\n%s", joined)

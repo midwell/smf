@@ -40,6 +40,12 @@ var modificationRetryBackoff = 500 * time.Millisecond
 // minute, long enough that it costs nothing.
 const modificationSweepInterval = 10 * time.Second
 
+// givenUpRetryInterval is how often a modification this element gave up on is sent again, on the
+// sweep's tick. Its answers are not retried (see modificationNotApplied), so without this a UPF
+// that recovered without restarting would never get the owed FARs, and the fault would never
+// clear. Rare enough that a UPF refusing for good costs one modification a minute per session.
+const givenUpRetryInterval = 60 * time.Second
+
 // ModificationAnswered is what this element does with the answer to a PFCP modification it
 // sent for Lawful Interception.
 //
@@ -80,6 +86,16 @@ type modKey struct {
 	nodeID string
 }
 
+func keyOf(req lisequence.Request) modKey { return modKey{seid: req.SEID, nodeID: req.NodeID} }
+
+// modFailure is a modification this element gave up on: what it asked, why it is a fault, and
+// when it was last sent.
+type modFailure struct {
+	req     lisequence.Request
+	detail  string
+	lastTry time.Time
+}
+
 // modificationApplied forgets the attempts made for a modification the datapath took, and any
 // failure recorded for the same session and UPF: the duplication that did not apply now has.
 func (s *subsystem) modificationApplied(req lisequence.Request) {
@@ -98,9 +114,35 @@ func (s *subsystem) noteModificationFailed(req lisequence.Request, detail string
 	defer s.modMu.Unlock()
 
 	if s.modFailed == nil {
-		s.modFailed = map[modKey]string{}
+		s.modFailed = map[modKey]modFailure{}
 	}
-	s.modFailed[modKey{seid: req.SEID, nodeID: req.NodeID}] = detail
+	s.modFailed[keyOf(req)] = modFailure{req: req, detail: detail, lastTry: time.Now()}
+}
+
+// forgetModificationState drops what this element holds about sc's LI modifications, at every
+// UPF: the attempts counted and any modification given up on. Called when the warrants covering
+// the session change, which re-derives its duplication: a modification sent from there is a new
+// one, retried in full, and a fault recorded under the earlier tasking (its direction, its text)
+// is not inherited by the later. Caller holds sc.SMLock.
+func (s *subsystem) forgetModificationState(sc *smfctx.SMContext) {
+	s.modMu.Lock()
+	defer s.modMu.Unlock()
+
+	for _, pfcp := range sc.PFCPContext {
+		if pfcp == nil {
+			continue
+		}
+		for k := range s.modFailed {
+			if k.seid == pfcp.LocalSEID {
+				delete(s.modFailed, k)
+			}
+		}
+		for k := range s.modAttempts {
+			if k.seid == pfcp.LocalSEID {
+				delete(s.modAttempts, k)
+			}
+		}
+	}
 }
 
 // failedModificationsFor returns, sorted, the recorded modification failures of sessions this
@@ -112,7 +154,7 @@ func (s *subsystem) failedModificationsFor(warrant types.XID) []string {
 	s.modMu.Unlock()
 
 	var out []string
-	for k, detail := range failed {
+	for k, failure := range failed {
 		sc := smfctx.GetSMContextBySEID(k.seid)
 		if sc == nil {
 			s.modMu.Lock()
@@ -123,7 +165,7 @@ func (s *subsystem) failedModificationsFor(warrant types.XID) []string {
 		}
 		for _, task := range s.matchingTasks(sc) {
 			if task.XID == warrant {
-				out = append(out, detail)
+				out = append(out, failure.detail)
 
 				break
 			}
@@ -167,7 +209,13 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 	// attempt: the FARs are left owed again and the recorded fault brought up to date, until a
 	// modification for this session and UPF applies (modificationApplied clears it).
 	if s.givenUp(req) {
-		s.noteModificationFailed(req, notAppliedDetail(req))
+		// Reported again, NE-level and throttled, as the first give-up is. The task fault may
+		// name no warrant by now: a withdrawal that did not apply leaves none covering the
+		// session, so failedModificationsFor finds nothing, and this report is the only word
+		// that duplication may be continuing without authority.
+		detail := notAppliedDetail(req)
+		s.reporter.NotifyAsync(notAppliedIssue(req), detail)
+		s.noteModificationFailed(req, detail)
 		s.resends.Add(1)
 		go func() {
 			defer s.resends.Done()
@@ -196,7 +244,7 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 		// did not take is content still being duplicated under authority that has gone.
 		detail := notAppliedDetail(req)
 
-		s.reporter.NotifyAsync(x1.NEIssueDuplicationRefused, detail)
+		s.reporter.NotifyAsync(notAppliedIssue(req), detail)
 
 		// And against each warrant the session is covered by, as state rather than as a push:
 		// the task-fault watcher reports it as a non-terminating fault — the tasking is intact
@@ -225,6 +273,9 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 	go func() {
 		defer s.resends.Done()
 		// Waited with no lock held; resend takes the session lock after it.
+		if duringRetryWait != nil {
+			duringRetryWait(req)
+		}
 		time.Sleep(modificationRetryBackoff << (attempts - 1))
 		s.resend(req)
 	}()
@@ -241,16 +292,41 @@ func notAppliedDetail(req lisequence.Request) string {
 		"withdrawn; a session may still be duplicated under authority that has gone"
 }
 
+// notAppliedIssue is the NE issue a modification not applied is reported under. A duplication
+// that did not start is duplicationRefused. One that did not stop is taskingWithdrawalFailed: this
+// element ordered the UPF's CC-POI to stop and it did not, so interception may be continuing
+// without authority. Two conditions, not one, also because the reporter throttles per condition:
+// under one, a withdrawal failing within 30 s of an activation's report was not reported at all.
+func notAppliedIssue(req lisequence.Request) string {
+	if req.Duplicating {
+		return x1.NEIssueDuplicationRefused
+	}
+
+	return x1.NEIssueTaskingWithdrawalFailed
+}
+
 // givenUp reports whether this element has given up on a modification for req's session and UPF
 // and none has applied there since.
 func (s *subsystem) givenUp(req lisequence.Request) bool {
 	s.modMu.Lock()
 	defer s.modMu.Unlock()
 
-	_, failed := s.modFailed[modKey{seid: req.SEID, nodeID: req.NodeID}]
+	_, failed := s.modFailed[keyOf(req)]
 
 	return failed
 }
+
+// forgetAttempts drops the attempt count of a modification that will not be sent again.
+func (s *subsystem) forgetAttempts(req lisequence.Request) {
+	s.modMu.Lock()
+	defer s.modMu.Unlock()
+
+	delete(s.modAttempts, keyOf(req))
+}
+
+// duringRetryWait is called on a re-send's goroutine as it starts its wait. Set only by tests;
+// nil otherwise.
+var duringRetryWait func(lisequence.Request)
 
 // leaveForTheNextPass marks the forwarding FARs a given-up modification left cleared, at the
 // UPF it went to, as owed again, without sending. The session's own next modification sends
@@ -265,7 +341,10 @@ func (s *subsystem) leaveForTheNextPass(req lisequence.Request) {
 	sc.SMLock.Lock()
 	defer sc.SMLock.Unlock()
 
-	if sc.Tunnel == nil {
+	// A session that has ended is its teardown's. And one whose given-up state has gone since
+	// (a modification applied, or the warrants covering it changed and re-derived its FARs)
+	// owes nothing: marking it now would send again what has applied.
+	if sc.Tunnel == nil || ended(sc) || !s.givenUp(req) {
 		return
 	}
 	forEachForwardingFARAt(sc, req.NodeID, func(far *smfctx.FAR) {
@@ -282,14 +361,19 @@ func (s *subsystem) resend(req lisequence.Request) {
 	if sc == nil {
 		// The session went while the answer was in flight. Nothing is left to duplicate,
 		// so the refused modification has nothing to apply to.
+		s.forgetAttempts(req)
+
 		return
 	}
 
 	sc.SMLock.Lock()
 	defer sc.SMLock.Unlock()
 
-	if sc.Tunnel == nil {
-		// The session is being released. Its duplication goes with it.
+	if sc.Tunnel == nil || ended(sc) {
+		// The session is being released, by the release path, which owns its duplication and
+		// its triggers from here, as it does for a scan.
+		s.forgetAttempts(req)
+
 		return
 	}
 
@@ -316,6 +400,9 @@ func (s *subsystem) resend(req lisequence.Request) {
 		}
 	})
 	if marked == 0 {
+		// Nothing was cleared by a send since: another path has sent, or owes, these FARs.
+		s.forgetAttempts(req)
+
 		return
 	}
 
@@ -339,12 +426,79 @@ func (s *subsystem) watchModifications(stop <-chan struct{}) {
 
 	for {
 		select {
-		case <-ticker.C:
-			for _, req := range lisequence.Expired() {
-				s.modificationNotApplied(req)
-			}
+		case now := <-ticker.C:
+			s.sweepModifications(lisequence.Expired())
+			s.retryGivenUp(now)
 		case <-stop:
 			return
 		}
 	}
+}
+
+// sweepModifications treats each modification no answer arrived for as not applied.
+func (s *subsystem) sweepModifications(expired []lisequence.Request) {
+	for _, req := range expired {
+		s.modificationNotApplied(req)
+	}
+}
+
+// retryGivenUp sends again, at most once per givenUpRetryInterval each, the modifications this
+// element gave up on. An accepted answer clears the fault (modificationApplied); another refusal
+// leaves it, reported and owed, for the next round.
+//
+// It also clears what a subscriber's own modification may have applied unseen: that modification
+// carries owed FARs, and its answer is the subscriber's, which LI does not read. The retry sends
+// them once more and reads the answer itself.
+func (s *subsystem) retryGivenUp(now time.Time) {
+	s.modMu.Lock()
+	var due []lisequence.Request
+	for k, failure := range s.modFailed {
+		if now.Sub(failure.lastTry) < givenUpRetryInterval {
+			continue
+		}
+		failure.lastTry = now
+		s.modFailed[k] = failure
+		due = append(due, failure.req)
+	}
+	s.modMu.Unlock()
+
+	for _, req := range due {
+		s.resends.Add(1)
+		go func() {
+			defer s.resends.Done()
+			s.resendGivenUp(req)
+		}()
+	}
+}
+
+// resendGivenUp sends a given-up modification's FARs at its UPF once more, under the session lock.
+func (s *subsystem) resendGivenUp(req lisequence.Request) {
+	sc := smfctx.GetSMContextBySEID(req.SEID)
+	if sc == nil {
+		s.modMu.Lock()
+		delete(s.modFailed, keyOf(req))
+		s.modMu.Unlock()
+
+		return
+	}
+
+	sc.SMLock.Lock()
+	defer sc.SMLock.Unlock()
+
+	if sc.Tunnel == nil || ended(sc) || !s.givenUp(req) {
+		return
+	}
+	owed := 0
+	forEachForwardingFARAt(sc, req.NodeID, func(far *smfctx.FAR) {
+		if far.State == smfctx.RULE_CREATE {
+			far.State = smfctx.RULE_UPDATE
+		}
+		if far.State == smfctx.RULE_UPDATE {
+			owed++
+		}
+	})
+	if owed == 0 {
+		return
+	}
+	s.modifySession(sc)
 }

@@ -154,11 +154,12 @@ type subsystem struct {
 	modAttempts map[modKey]int
 	// resends counts the re-sends modificationNotApplied has started and not finished.
 	resends sync.WaitGroup
-	// modFailed holds, per (session, UPF), why this element gave up on an LI modification the
-	// datapath did not apply. It is task-fault state: taskFaults reports it against every warrant
-	// covering the session until a later modification for that session and UPF applies, or the
-	// session goes. Guarded by modMu.
-	modFailed map[modKey]string
+	// modFailed holds, per (session, UPF), the LI modification this element gave up on and why.
+	// It is task-fault state: taskFaults reports it against every warrant covering the session
+	// until a modification for that session and UPF applies, the warrants covering the session
+	// change, or the session goes. While it is held the modification is not retried on its
+	// answers, only on a timer (retryGivenUp). Guarded by modMu.
+	modFailed map[modKey]modFailure
 
 	// scans counts the activation and deactivation scan goroutines this subsystem has
 	// dispatched. Nothing in production waits on it — the whole point of the scan is
@@ -1058,6 +1059,7 @@ func (s *subsystem) applyToRestored(sc *smfctx.SMContext, at time.Time) {
 	if len(iriTasks) > 0 && ueEndpoint(sc) != nil {
 		event = smfStartOfInterception(sc)
 	}
+	s.forgetModificationState(sc)
 	if s.applyCC(sc) || farUpdateOwed(sc) {
 		s.modifySession(sc)
 	}
@@ -1292,6 +1294,7 @@ func (s *subsystem) modifyInterception(prev, next types.InterceptTask) {
 		// task covered, against the task set as it now stands. It produces no records,
 		// and prev is the task being replaced.
 		s.scanSessions(prev, false, func(sc *smfctx.SMContext) any {
+			s.forgetModificationState(sc)
 			if s.applyCC(sc) || farUpdateOwed(sc) {
 				s.modifySession(sc)
 			}
@@ -1323,6 +1326,9 @@ func (s *subsystem) reportStartOfInterception(task types.InterceptTask, already 
 		if wantIRI && ueEndpoint(sc) != nil && !covered(already, sc) {
 			event = smfStartOfInterception(sc)
 		}
+		// The warrants covering the session have changed, so what was given up on under the
+		// earlier set is not this pass's.
+		s.forgetModificationState(sc)
 		if s.applyCC(sc) || farUpdateOwed(sc) {
 			s.modifySession(sc)
 		}
@@ -1359,6 +1365,9 @@ func (s *subsystem) reportDeactivation(task types.InterceptTask) {
 	// deactivation runs *because* the task was removed, so requiring it to still be in
 	// the store would leave every withdrawn warrant's duplication running.
 	s.scanSessions(task, false, func(sc *smfctx.SMContext) any {
+		// The warrants covering the session have changed, so what was given up on under the
+		// earlier set is not this pass's.
+		s.forgetModificationState(sc)
 		if s.applyCC(sc) || farUpdateOwed(sc) {
 			s.modifySession(sc)
 		}
