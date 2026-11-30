@@ -25,8 +25,9 @@ import (
 // tells the UPF *to* copy packets; it does not tell it whose warrant the copies
 // belong to, and a mediation function attributes product by XID alone. TS 33.128
 // clause 6.2.3.3 closes that gap with LI_T3: the CC-TF tasks the CC-POI in the UPF
-// over ETSI TS 103 221-1, acting in the "ADMF" role, and supplies the warrant XID
-// (as ProductID), the correlation identifier it uses on that session's own xIRI,
+// over ETSI TS 103 221-1, acting in the "ADMF" role, and supplies, as ProductID, the
+// label the warrant's xIRI carries (the warrant's XID, or the ProductID the ADMF
+// provisioned for it), the correlation identifier it uses on that session's own xIRI,
 // the packet detection criteria, and the X3 destination.
 //
 // Duplication and tasking therefore travel over different interfaces
@@ -291,8 +292,8 @@ type triggerRegistry struct {
 
 	mu sync.Mutex
 	// installed maps a (warrant, session, UPF) triple to the trigger this CC-TF
-	// installed for it. The trigger's XID is the CC-TF's own — the warrant's travels
-	// in ProductID — and must stay stable from activation to deactivation, so it is
+	// installed for it. The trigger's XID is the CC-TF's own — the warrant's label
+	// travels in ProductID — and must stay stable from activation to deactivation, so it is
 	// remembered rather than recomputed.
 	installed map[string]installedTrigger
 	// pending holds triggers this CC-TF has decided to withdraw and the POI has not
@@ -341,7 +342,7 @@ type triggerRegistry struct {
 type installedTrigger struct {
 	xid types.XID
 	// warrant is the XID of the warrant this trigger serves, which is *not* xid: the
-	// trigger's XID is this CC-TF's own, and the warrant's travels in ProductID.
+	// trigger's XID is this CC-TF's own, and the warrant's label travels in ProductID.
 	//
 	// Held because it is the only thing that can turn a POI's answer into a report the LIPF
 	// can act on. A POI reports a task under the XID this element gave it, and the LIPF never
