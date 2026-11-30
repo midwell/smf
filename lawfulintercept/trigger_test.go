@@ -2613,6 +2613,10 @@ func awaitMessages(t *testing.T, p *fakePOI, msgType string, n int) {
 func awaitPending(t *testing.T, r *triggerRegistry, want int) {
 	t.Helper()
 
+	// What a modification withdraws is decided on the warrant's queue, so the count is only
+	// settled once that has run.
+	awaitQueues(t, r)
+
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if r.pendingCount() == want {
@@ -2621,6 +2625,27 @@ func awaitPending(t *testing.T, r *triggerRegistry, want int) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("pending = %d after 3s, want %d", r.pendingCount(), want)
+}
+
+// awaitQueues waits until no warrant's queue has work: installs, relabels and a modification's
+// reconciliation run there, and one left running past its test reaches the sessions and the
+// configuration that test's cleanups take away.
+func awaitQueues(t *testing.T, r *triggerRegistry) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r.serialMu.Lock()
+		busy := len(r.draining)
+		r.serialMu.Unlock()
+		if busy == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d warrant queues still busy after 5s", busy)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // TestAmbiguousActivationIsWithdrawnNotForgotten is the defect, and the

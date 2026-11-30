@@ -241,10 +241,14 @@ func TestAnUnansweringADMFDoesNotDelayTheStart(t *testing.T) {
 	t.Cleanup(func() { active.Store(nil) })
 
 	for name, cfg := range map[string]Config{
-		"refused": {NEID: testNEID, MDF2: testDestinationAddr, Cert: cert, Key: key, CACert: ca,
-			AdmfURL: admf.srv.URL, AdmfID: testADMFID},
-		"started": {NEID: testNEID, X1Listen: testListenEphemeral, MDF2: testDestinationAddr,
-			Cert: cert, Key: key, CACert: ca, AdmfURL: admf.srv.URL, AdmfID: testADMFID},
+		"refused": {
+			NEID: testNEID, MDF2: testDestinationAddr, Cert: cert, Key: key, CACert: ca,
+			AdmfURL: admf.srv.URL, AdmfID: testADMFID,
+		},
+		"started": {
+			NEID: testNEID, X1Listen: testListenEphemeral, MDF2: testDestinationAddr,
+			Cert: cert, Key: key, CACert: ca, AdmfURL: admf.srv.URL, AdmfID: testADMFID,
+		},
 	} {
 		start := time.Now()
 		_ = Init(cfg) //nolint:errcheck // the refusal is the "refused" case's fixture

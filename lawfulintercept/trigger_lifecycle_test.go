@@ -552,6 +552,7 @@ func TestAModificationIsAnsweredWhileASessionItReconcilesIsBusy(t *testing.T) {
 	// And the reconciliation still happens once the session is free: the session is no longer
 	// covered, so its trigger is withdrawn.
 	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
+	awaitPending(t, s.triggers, 0)
 }
 
 // A warrant whose content has nowhere to go is reported once per plan, however many of the

@@ -752,8 +752,10 @@ func TestAnLIModificationThatNeverWentOutIsHandedToLIAsUnanswered(t *testing.T) 
 			return nil, errors.New("adapter unreachable")
 		})},
 		{name: "adapter, the adapter refuses", adapter: true, rt: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error",
-				Body: io.NopCloser(strings.NewReader("")), Request: r}, nil
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError, Status: "500 Internal Server Error",
+				Body: io.NopCloser(strings.NewReader("")), Request: r,
+			}, nil
 		})},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
