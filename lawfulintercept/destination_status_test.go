@@ -35,7 +35,7 @@ func TestTheX1AnswerCarriesThisElementsOwnDeliveryFault(t *testing.T) {
 	}
 	cfg := Config{
 		NEID: testNEID, AdmfID: admf,
-		Destinations: []Destination{{DID: did, DeliveryType: "X2Only", Address: addr}},
+		Destinations: []Destination{{DID: did, DeliveryType: testDeliveryX2Only, Address: addr}},
 	}
 	srv := newX1Server(st, cfg, sub)
 

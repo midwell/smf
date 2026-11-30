@@ -270,7 +270,7 @@ func TestAnUnansweringADMFDoesNotDelayTheStart(t *testing.T) {
 		{"X1 bind failed", func(c *Config) { c.X1Listen = held.Addr().String() }},
 		{"unusable X2/X3 keepalive timer", func(c *Config) { c.X2X3KeepaliveTimeP1 = "30" }},
 		{"unusable configured destination", func(c *Config) {
-			c.Destinations = []Destination{{DID: "not-a-uuid", DeliveryType: "X2Only", Address: testDestinationAddr}}
+			c.Destinations = []Destination{{DID: "not-a-uuid", DeliveryType: testDeliveryX2Only, Address: testDestinationAddr}}
 		}},
 	} {
 		cfg := base()

@@ -20,6 +20,11 @@ const (
 	testXIDTertiary = "33333333-3333-4333-8333-333333333333"
 	testXIDOrphan   = "99999999-9999-4999-8999-999999999999"
 	testXIDHeld     = "aaaaaaaa-1111-4111-8111-111111111111"
+	// testLabelFirst and testLabelSecond are ProductIDs a test relabels a warrant between.
+	testLabelFirst  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	testLabelSecond = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+	testDeliveryX2Only = "X2Only"
 
 	testSUPI = "imsi-262019876543210"
 	testDNN  = "internet"

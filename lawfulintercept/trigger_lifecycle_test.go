@@ -201,9 +201,9 @@ func TestTwoRelabelsReachThePOIInOrder(t *testing.T) {
 	poi.mu.Unlock()
 
 	first := base
-	first.ProductID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	first.ProductID = testLabelFirst
 	second := base
-	second.ProductID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	second.ProductID = testLabelSecond
 
 	// Back to back, as two X1 ModifyTasks arriving in quick succession are: each
 	// returns as soon as it has dispatched, which is the property that put the X1
@@ -441,11 +441,11 @@ func TestARelabelDoesNotOvertakeTheActivationItRelabels(t *testing.T) {
 		XID:       xid,
 		Targets:   []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
 		Products:  []types.ProductType{types.ProductCC},
-		ProductID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		ProductID: testLabelFirst,
 		State:     types.TaskActive,
 	}
 	after := before
-	after.ProductID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	after.ProductID = testLabelSecond
 	if !s.store.Activate(before) {
 		t.Fatal("activating the warrant")
 	}
@@ -622,11 +622,11 @@ func TestAnInstallSendsTheLabelTheWarrantHasWhenItRuns(t *testing.T) {
 		XID:       testXIDPrimary,
 		Targets:   []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
 		Products:  []types.ProductType{types.ProductCC},
-		ProductID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		ProductID: testLabelFirst,
 		State:     types.TaskActive,
 	}
 	after := before
-	after.ProductID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	after.ProductID = testLabelSecond
 	if !s.store.Activate(before) {
 		t.Fatal("activating the warrant")
 	}

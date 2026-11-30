@@ -113,7 +113,7 @@ func TestX1ServerRefusesTaskingItCannotAct(t *testing.T) {
 			srv := newX1Server(st, Config{
 				NEID: testNEID, AdmfID: testADMFID,
 				Destinations: []Destination{{
-					DID: "7d1c2f60-8a4e-4a1e-9f3b-2c5d6e7f8091", DeliveryType: "X2Only",
+					DID: "7d1c2f60-8a4e-4a1e-9f3b-2c5d6e7f8091", DeliveryType: testDeliveryX2Only,
 					Address: testDestinationAddr,
 				}},
 			}, &subsystem{store: st})
