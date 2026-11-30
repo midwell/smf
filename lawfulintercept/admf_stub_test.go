@@ -178,13 +178,17 @@ type admfStub struct {
 	mu       sync.Mutex
 	bodies   []string
 	refusals []string
+	// hang makes the stub take each report and not answer it, until the client gives up or the
+	// test ends.
+	hang    bool
+	release chan struct{}
 }
 
 func newADMFStub(t *testing.T) *admfStub {
 	t.Helper()
 
 	tr := liTrust(t)
-	a := &admfStub{}
+	a := &admfStub{release: make(chan struct{})}
 	a.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body) //nolint:errcheck // test handler
 
@@ -202,7 +206,17 @@ func newADMFStub(t *testing.T) *admfStub {
 		if refusal != "" {
 			a.refusals = append(a.refusals, refusal)
 		}
+		hang := a.hang
 		a.mu.Unlock()
+
+		if hang {
+			select {
+			case <-r.Context().Done():
+			case <-a.release:
+			}
+
+			return
+		}
 
 		if refusal == "" {
 			_, _ = w.Write([]byte(answer)) //nolint:errcheck // test handler
@@ -224,6 +238,8 @@ func newADMFStub(t *testing.T) *admfStub {
 		}
 	})
 	t.Cleanup(a.srv.Close)
+	// Registered after Close so it runs before it: Close waits for the handlers.
+	t.Cleanup(func() { close(a.release) })
 
 	return a
 }
@@ -253,6 +269,20 @@ func (a *admfStub) clientTLS() *tls.Config {
 		Certificates: []tls.Certificate{trust.pair},
 		RootCAs:      trust.pool,
 		MinVersion:   tls.VersionTLS12,
+	}
+}
+
+// await waits for a report carrying want, which Init sends asynchronously, and returns what the
+// ADMF has received by then.
+func (a *admfStub) await(t *testing.T, want string) []string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := a.received()
+		if strings.Contains(strings.Join(got, "\n"), want) || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

@@ -45,7 +45,7 @@ func TestUnreadableKeepaliveWindowStopsInterceptionAndTellsTheADMF(t *testing.T)
 		t.Error("interception was started despite the refusal")
 	}
 
-	reports := admf.received()
+	reports := admf.await(t, "invalidConfig")
 	if len(reports) == 0 {
 		t.Fatal("nothing was reported to the ADMF; an element that is not intercepting " +
 			"because it could not read its own configuration is in a state no interrogation reveals")
@@ -179,7 +179,7 @@ func TestASubFloorKeepaliveWindowStopsInterceptionRatherThanTheProcess(t *testin
 	if sub := active.Load(); sub != nil {
 		t.Error("interception was started despite the refusal")
 	}
-	if joined := strings.Join(admf.received(), "\n"); !strings.Contains(joined, "invalidConfig") {
+	if joined := strings.Join(admf.await(t, "invalidConfig"), "\n"); !strings.Contains(joined, "invalidConfig") {
 		t.Errorf("the refusal was not reported to the ADMF:\n%s", joined)
 	}
 }
@@ -222,9 +222,36 @@ func TestNoX1ListenAddressStopsInterceptionAndTellsTheADMF(t *testing.T) {
 			"healthy")
 	}
 
-	joined := strings.Join(admf.received(), "\n")
+	joined := strings.Join(admf.await(t, "invalidConfig"), "\n")
 	if !strings.Contains(joined, "invalidConfig") {
 		t.Errorf("the refusal was not reported to the ADMF, which is the one party that needs to "+
 			"know this element cannot be provisioned:\n%s", joined)
+	}
+}
+
+// Init runs on the SMF's own start, before NRF registration and PFCP. A report it makes to an ADMF
+// that does not answer must not hold that start for the client timeout: an LI-provisioned element
+// would start measurably later than one without LI, and not serve sessions meanwhile.
+func TestAnUnansweringADMFDoesNotDelayTheStart(t *testing.T) {
+	cert, key, ca := liPKI(t)
+	admf := newADMFStub(t)
+	admf.mu.Lock()
+	admf.hang = true
+	admf.mu.Unlock()
+	t.Cleanup(func() { active.Store(nil) })
+
+	for name, cfg := range map[string]Config{
+		"refused": {NEID: testNEID, MDF2: testDestinationAddr, Cert: cert, Key: key, CACert: ca,
+			AdmfURL: admf.srv.URL, AdmfID: testADMFID},
+		"started": {NEID: testNEID, X1Listen: testListenEphemeral, MDF2: testDestinationAddr,
+			Cert: cert, Key: key, CACert: ca, AdmfURL: admf.srv.URL, AdmfID: testADMFID},
+	} {
+		start := time.Now()
+		_ = Init(cfg) //nolint:errcheck // the refusal is the "refused" case's fixture
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%s: Init took %v against an ADMF that does not answer", name, took)
+		}
+		admf.await(t, "<") // the report did go out, and is being held
+		active.Store(nil)
 	}
 }

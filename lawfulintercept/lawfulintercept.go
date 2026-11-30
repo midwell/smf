@@ -421,12 +421,17 @@ func Init(cfg Config) error {
 	if cfg.AdmfURL != "" {
 		reporter = x1.NewReporter(cfg.AdmfURL, cfg.AdmfID, cfg.NEID, mat.ClientTLS())
 	}
+	// Every report Init makes is sent asynchronously. Init runs on the network function's own
+	// start, before it registers with the NRF and starts PFCP, and a report is a POST bounded by
+	// the client timeout: sent in line, an ADMF that does not answer delayed the start of the whole
+	// SMF by that much, for an LI-provisioned element only.
+	//
 	// The refused `li` block, now that there is somewhere to report it. Checked before any
 	// value out of that block is used, because the block is exactly what could not be read:
 	// the keys that did decode are not trustworthy as a set, and one of the ones that did not
 	// may be a keepalive timer or the fault endpoint.
 	if cfg.BlockError != nil {
-		reporter.Notify(x1.NEIssueInvalidConfig,
+		reporter.NotifyAsync(x1.NEIssueInvalidConfig,
 			"this element's interception configuration carries a setting it does not "+
 				"recognise, so the values it would fall back on cannot be trusted; "+
 				"interception has not been started")
@@ -439,7 +444,7 @@ func Init(cfg Config) error {
 	// cannot be provisioned is precisely what the ADMF needs to hear about, and refused,
 	// because starting is what makes it look healthy.
 	if cfg.X1Listen == "" {
-		reporter.Notify(x1.NEIssueInvalidConfig,
+		reporter.NotifyAsync(x1.NEIssueInvalidConfig,
 			"no X1 listen address is configured, so this element would accept tasking on an "+
 				"unpredictable port; interception has not been started")
 
@@ -452,7 +457,7 @@ func Init(cfg Config) error {
 	// who can see whether it is running.
 	keepalive, err := keepaliveProcedure(cfg)
 	if err != nil {
-		reporter.Notify(x1.NEIssueInvalidConfig,
+		reporter.NotifyAsync(x1.NEIssueInvalidConfig,
 			"the configured X1 keepalive timers are not durations this element can use, so "+
 				"interception has not been started")
 
@@ -665,7 +670,7 @@ func Init(cfg Config) error {
 	// query it has to think to make. Saying so on the way up is the one push signal
 	// available.
 	if reporter != nil && st.Len() == 0 {
-		reporter.Notify(x1.NEIssueTaskingAbsent,
+		reporter.NotifyAsync(x1.NEIssueTaskingAbsent,
 			"network function started with interception enabled and no tasking present")
 	}
 	return nil
