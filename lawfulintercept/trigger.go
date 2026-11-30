@@ -283,10 +283,14 @@ type triggerRegistry struct {
 	// for one warrant dispatched on bare goroutines complete in either order, and both
 	// succeed — so a POI can end up labelling content with a delivery identifier the
 	// ADMF has already superseded, with both exchanges acknowledged and nothing
-	// anywhere recording that the element applied them backwards. Installs need no
-	// ordering (plan skips a claimed triple, so two cannot overwrite each other) and
-	// withdrawals own their own retry loop keyed by the pending entry; it is the
-	// relabel that is last-writer-wins.
+	// anywhere recording that the element applied them backwards. Installs go through
+	// the same queue, because an install and a relabel of one warrant race the same
+	// way: an ActivateTask carrying the label plan captured, landing after the
+	// ModifyTask that replaced it, leaves the POI labelling content (or sending it to
+	// a destination) the ADMF has superseded, while the ModifyTask, sent for a task the
+	// POI did not hold yet, is refused. Two installs cannot overwrite each other (plan
+	// skips a claimed triple), and withdrawals own their own retry loop keyed by the
+	// pending entry.
 	queued   map[types.XID][]func()
 	draining map[types.XID]bool
 
@@ -1617,6 +1621,15 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 		return
 	}
 
+	// The installs are queued per warrant here, under the session lock, before anything else
+	// can be: a relabel of the warrant dispatched after this point runs after them. Queuing
+	// does no I/O.
+	s.dispatchInstalls(planned)
+
+	if len(unreachable) == 0 && len(undeliverable) == 0 {
+		return
+	}
+
 	// Everything that talks to a peer goes off this goroutine, the reports included.
 	//
 	// This runs on HandlePfcpSessionEstablishmentResponse's path with sc.SMLock held,
@@ -1642,9 +1655,24 @@ func (s *subsystem) triggerCCAt(sc *smfctx.SMContext, upfsOf func(*smfctx.SMCont
 		for _, warrant := range undeliverable {
 			s.reportTaskIssue(warrant, "no X3 delivery destination could be resolved for this task")
 		}
-
-		s.installTriggers(planned)
 	}()
+}
+
+// dispatchInstalls queues the installs of planned triggers on their warrants' queues, so each is
+// ordered against that warrant's relabels (see the registry's queued field).
+func (s *subsystem) dispatchInstalls(planned []plannedTrigger) {
+	byWarrant := map[types.XID][]plannedTrigger{}
+	var order []types.XID
+	for _, p := range planned {
+		if _, seen := byWarrant[p.warrant]; !seen {
+			order = append(order, p.warrant)
+		}
+		byWarrant[p.warrant] = append(byWarrant[p.warrant], p)
+	}
+	for _, warrant := range order {
+		group := byWarrant[warrant]
+		s.triggers.dispatchForWarrant(warrant, func() { s.installTriggers(group) })
+	}
 }
 
 // ccTasks returns the warrants covering sc that order content. Caller holds sc.SMLock.
@@ -1668,6 +1696,18 @@ const x1ErrXIDExists = 2010
 // the withdrawal path can see it even before it exists at the POI.
 func (s *subsystem) installTriggers(planned []plannedTrigger) {
 	for _, p := range planned {
+		// The label and destinations the warrant has now, not those plan captured: a relabel
+		// queued before this install skipped the trigger, whose activation had not been sent,
+		// and left it to this. A warrant no longer held keeps the planned values; its
+		// withdrawal has taken the claim, and stillHolds below sees to the rest.
+		if s.store != nil {
+			if current, held := s.store.Get(p.warrant); held {
+				p.trigger.ProductID = current.DeliveryXID()
+				if addresses := s.triggers.x3Destinations(current); len(addresses) > 0 {
+					p.addresses = addresses
+				}
+			}
+		}
 		dids, err := s.ensureDestinations(p.endpoint, p.addresses)
 		if err != nil {
 			// Released rather than withdrawn, and the asymmetry with the activation
@@ -2995,16 +3035,15 @@ func (s *subsystem) relabelWarrant(prev, next types.InterceptTask) {
 		return
 	}
 
-	planned := s.triggers.relabel(next, s.triggers.x3Destinations(next))
-	if len(planned) == 0 {
-		return
-	}
-
 	// Ordered per warrant rather than dispatched on a bare goroutine: two
 	// modifications in quick succession must leave the POI holding the second one's
 	// values, and on bare goroutines they complete in either order with both
-	// exchanges acknowledged.
-	s.triggers.dispatchForWarrant(next.XID, func() { s.modifyTriggers(planned) })
+	// exchanges acknowledged. The triggers are read when the job runs, not now: every
+	// install queued before it has been answered by then, and one queued after it
+	// carries the warrant's current values itself.
+	s.triggers.dispatchForWarrant(next.XID, func() {
+		s.modifyTriggers(s.triggers.relabel(next, s.triggers.x3Destinations(next)))
+	})
 }
 
 // modifyTriggers sends the ModifyTask for each relabelled trigger.
@@ -3054,6 +3093,11 @@ func (r *triggerRegistry) relabel(task types.InterceptTask, addresses []string) 
 		}
 		endpoint, held := r.endpoints[nodeID]
 		if !held {
+			continue
+		}
+		// Claimed and not yet sent: its install, queued after this relabel, sends the
+		// warrant's current values. A ModifyTask now would reach a POI that does not hold it.
+		if until, open := r.activating[installed.xid]; open && until.IsZero() {
 			continue
 		}
 		out = append(out, plannedTrigger{

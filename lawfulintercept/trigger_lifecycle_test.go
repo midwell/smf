@@ -424,3 +424,86 @@ func TestDispatchForWarrantRunsInOrder(t *testing.T) {
 		t.Errorf("one warrant's propagations completed %v, want [one-a one-b]", order)
 	}
 }
+
+// A ModifyTask that lands while the warrant's trigger for a session is still being activated must
+// not overtake that activation. Before, the activation ran on a bare goroutine with the label plan
+// captured, and the relabel sent its ModifyTask at once: the POI refused it, holding no such task
+// yet, and then took the activation, so content went on carrying the superseded label while the
+// LIPF was told only that a modification had failed. The relabel now waits behind the activation
+// on the warrant's queue.
+func TestARelabelDoesNotOvertakeTheActivationItRelabels(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	const xid = types.XID(testXIDPrimary)
+	before := types.InterceptTask{
+		XID:       xid,
+		Targets:   []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products:  []types.ProductType{types.ProductCC},
+		ProductID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		State:     types.TaskActive,
+	}
+	after := before
+	after.ProductID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	if !s.store.Activate(before) {
+		t.Fatal("activating the warrant")
+	}
+
+	release := make(chan struct{})
+	poi.mu.Lock()
+	poi.delayOn = "ActivateTaskRequest"
+	poi.delay = func() { <-release }
+	poi.mu.Unlock()
+
+	sc := sessionServedBy(testSUPI, trigNodeA)
+	sc.SMLock.Lock()
+	s.triggerCC(sc)
+	sc.SMLock.Unlock()
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+
+	// The ADMF relabels the warrant while its activation is held at the POI.
+	s.store.Activate(after)
+	s.relabelWarrant(before, after)
+
+	time.Sleep(100 * time.Millisecond)
+	if n := poi.countMessages("ModifyTaskRequest"); n != 0 {
+		close(release)
+		t.Fatalf("ModifyTaskRequest = %d while the activation it relabels is still outstanding, want 0", n)
+	}
+	close(release)
+
+	awaitMessages(t, poi, "ModifyTaskRequest", 1)
+	var last string
+	for _, body := range poi.sent() {
+		if strings.Contains(body, "ActivateTaskRequest") || strings.Contains(body, "ModifyTaskRequest") {
+			last = body
+		}
+	}
+	if !strings.Contains(last, string(after.ProductID)) {
+		t.Errorf("the POI was last told a label other than the warrant's current one:\n%s", last)
+	}
+}
+
+// A relabel that runs before an install queued behind it leaves that trigger to the install, which
+// sends the warrant's current values: a ModifyTask for a trigger whose activation has not been sent
+// reaches a POI that does not hold it, and is refused.
+func TestARelabelLeavesATriggerNotYetActivatedToItsInstall(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	task := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	planned, _, _ := s.triggers.plan("session-ref-1", fixedTasks([]types.InterceptTask{task}),
+		[]upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}, 7)
+	if len(planned) != 1 {
+		t.Fatalf("planned %d triggers, want 1", len(planned))
+	}
+
+	if got := s.triggers.relabel(task, []string{testMDF3Addr}); len(got) != 0 {
+		t.Errorf("a relabel would modify %d triggers whose activation has not been sent", len(got))
+	}
+
+	s.triggers.activationAnswered(planned[0].key, planned[0].trigger.XID, true)
+	if got := s.triggers.relabel(task, []string{testMDF3Addr}); len(got) != 1 {
+		t.Errorf("a relabel would modify %d activated triggers, want 1", len(got))
+	}
+}
