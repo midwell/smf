@@ -2340,6 +2340,7 @@ func (r *triggerRegistry) plan(
 	// as many unthrottled POSTs as the session had unmatched endpoints (two UPFs and
 	// three warrants produced six), all of them naming the same remedy at the LIPF.
 	reportedUnreachable := make(map[types.XID]bool, len(tasks))
+	reportedUndeliverable := make(map[types.XID]bool, len(tasks))
 
 	for _, u := range upfs {
 		nodeKey, endpoint, ok := r.matchEndpoint(u)
@@ -2372,7 +2373,12 @@ func (r *triggerRegistry) plan(
 			// own is how two agencies' content came to arrive at one endpoint.
 			addresses := r.x3Destinations(t)
 			if len(addresses) == 0 {
-				undeliverable = append(undeliverable, t.XID)
+				// Once per warrant, as unreachable is: the fault is the warrant's, however many
+				// of the session's UPFs it would have gone to.
+				if !reportedUndeliverable[t.XID] {
+					reportedUndeliverable[t.XID] = true
+					undeliverable = append(undeliverable, t.XID)
+				}
 
 				continue
 			}
@@ -2500,12 +2506,10 @@ func (r *triggerRegistry) takeForSession(ref string) []withdrawal {
 // takeForWarrant moves every trigger installed for one warrant, wherever it was
 // installed, into the pending-removal state. Used when a warrant is deactivated
 // while its sessions are still live.
+//
+// What a POI last said about each trigger goes with it: take forgets it per trigger, which is
+// what the health map is keyed by.
 func (r *triggerRegistry) takeForWarrant(warrant types.XID) []withdrawal {
-	// The warrant is going, so what a POI last said about its triggers is no longer an answer
-	// this element should give about anything. Left behind it would be both a stale fault and an
-	// entry nothing ever removes.
-	r.noteHealthy(warrant)
-
 	return r.takeForWarrantExcept(warrant, nil)
 }
 

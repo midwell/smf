@@ -553,3 +553,24 @@ func TestAModificationIsAnsweredWhileASessionItReconcilesIsBusy(t *testing.T) {
 	// covered, so its trigger is withdrawn.
 	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
 }
+
+// A warrant whose content has nowhere to go is reported once per plan, however many of the
+// session's UPFs it would have been triggered at, as a warrant with no triggering endpoint is: the
+// fault is the warrant's, and each copy is an unthrottled report naming the same remedy.
+func TestAnUndeliverableWarrantIsReportedOncePerSession(t *testing.T) {
+	r := mustRegistry(Config{
+		NEID:        testNEID,
+		UPFTriggers: []UPFTrigger{{NodeID: trigNodeA, X1URL: "https://poi.invalid", NEID: testUPFNEID1}},
+	})
+	t.Cleanup(r.Stop)
+
+	task := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	_, _, undeliverable := r.plan("session-ref-1", fixedTasks([]types.InterceptTask{task}), []upfSession{
+		{node: upfNode(trigNodeA), seid: 1},
+		{node: upfNode(trigNodeA), seid: 2},
+	}, 7)
+
+	if len(undeliverable) != 1 {
+		t.Errorf("the warrant was reported undeliverable %d times for one session, want once", len(undeliverable))
+	}
+}
