@@ -446,3 +446,59 @@ func TestTwoRefusingUPFsAreRetriedWithinTheBound(t *testing.T) {
 		t.Errorf("two refusing UPFs took %d modifications, want at most %d", n, bound)
 	}
 }
+
+// A modification given up on leaves its FARs owed. The build cleared their RULE_UPDATE and the
+// SMF-side Dupl bit already says what the tasking wants, so without that nothing would send them
+// again and the datapath would keep whatever duplication it has for the rest of the session. A
+// later LI pass over the session carries them, though it changes nothing itself. The same holds
+// for each way a modification is not applied: refused, unanswered, or not sent.
+func TestAModificationGivenUpOnIsLeftForTheNextPass(t *testing.T) {
+	sub, _, sent := outcomeFixture(t)
+	// The builder clears the marker of every FAR it encodes, which is what leaves nothing owed.
+	sessionModifier = func(sc *smfctx.SMContext) error {
+		forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_CREATE })
+
+		return nil
+	}
+	sc := duplicatingSession(t)
+	req := lisequence.Request{SEID: sc.PFCPContext[trigNodeA].LocalSEID, NodeID: trigNodeA, Duplicating: true}
+
+	for range maxModificationAttempts {
+		answerAndWait(sub, req, 0, false)
+	}
+
+	owed := func() bool {
+		sc.SMLock.Lock()
+		defer sc.SMLock.Unlock()
+
+		return farUpdateOwed(sc)
+	}
+	if !owed() {
+		t.Fatal("after giving up, no FAR is owed: nothing will send the duplication again")
+	}
+
+	// A warrant covering the session that wants what the FARs already say: applyCC changes
+	// nothing, and the pass sends the owed FARs all the same.
+	task := types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}
+	if !sub.store.Activate(task) {
+		t.Fatal("activating the warrant")
+	}
+	var passed atomic.Int32
+	sessionModifier = func(sc *smfctx.SMContext) error {
+		passed.Add(1)
+		forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_CREATE })
+
+		return nil
+	}
+	sub.reportStartOfInterception(task, nil)
+	sub.scans.Wait()
+
+	if passed.Load() != 1 {
+		t.Errorf("the LI pass sent %d modifications for the owed FARs, want 1 (%d sent before)", passed.Load(), sent())
+	}
+}

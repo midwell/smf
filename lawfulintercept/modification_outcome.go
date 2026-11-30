@@ -22,7 +22,8 @@ import (
 // and a retry loop against it is a loop with no exit — the same mistake the withdrawal path
 // documents for a POI answering "XID not held". Two retries cover a lost datagram and a UPF
 // that was mid-restart; past that, what an operator needs is to be told, not for this
-// element to keep asking.
+// element to keep asking — and the FARs are left marked for update, so the next modification
+// of the session, or the next LI pass over it, carries them (leaveForTheNextPass).
 const maxModificationAttempts = 3
 
 // modificationSweepInterval is how often the element looks for LI modifications no answer
@@ -150,6 +151,23 @@ func (s *subsystem) giveUpOn(req lisequence.Request) {
 // modificationNotApplied retries an LI modification the datapath did not apply, or reports
 // it where retrying is no longer the right answer.
 func (s *subsystem) modificationNotApplied(req lisequence.Request) {
+	// **Already given up on for this session and UPF: not retried again.** Its FARs were left
+	// owed, so the next modification sent to the session carries them, including another UPF's
+	// re-send, and their refusal lands here. Counted afresh, every refusal at one UPF would
+	// restart the other's attempts and the re-sends would never stop. So a later pass gets one
+	// attempt: the FARs are left owed again and the recorded fault brought up to date, until a
+	// modification for this session and UPF applies (modificationApplied clears it).
+	if s.givenUp(req) {
+		s.noteModificationFailed(req, notAppliedDetail(req))
+		s.resends.Add(1)
+		go func() {
+			defer s.resends.Done()
+			s.leaveForTheNextPass(req)
+		}()
+
+		return
+	}
+
 	if s.attemptsFor(req) >= maxModificationAttempts {
 		s.giveUpOn(req)
 
@@ -166,12 +184,7 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 		// The two directions are separate facts and are reported as such: an activation
 		// that did not take is an interception that is not running, and a withdrawal that
 		// did not take is content still being duplicated under authority that has gone.
-		detail := "the user plane did not apply the removal of a duplication this element has " +
-			"withdrawn; a session may still be duplicated under authority that has gone"
-		if req.Duplicating {
-			detail = "the user plane did not apply a duplication this element has acknowledged; " +
-				"content interception is not running for a session it covers"
-		}
+		detail := notAppliedDetail(req)
 
 		s.reporter.NotifyAsync(x1.NEIssueDuplicationRefused, detail)
 
@@ -181,6 +194,16 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 		// for this session and UPF applies (TS 103 221-1 clause 6.5.2.1). A push could only
 		// ever be raised, never cleared.
 		s.noteModificationFailed(req, detail)
+
+		// And the FARs go back to being owed. The build cleared their RULE_UPDATE, and the
+		// SMF-side Dupl bit already says what the tasking wants, so nothing else would ever
+		// send them again: duplication would stay as the datapath has it for the rest of the
+		// session. On its own goroutine for the reason the re-send is.
+		s.resends.Add(1)
+		go func() {
+			defer s.resends.Done()
+			s.leaveForTheNextPass(req)
+		}()
 
 		return
 	}
@@ -193,6 +216,51 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 		defer s.resends.Done()
 		s.resend(req)
 	}()
+}
+
+// notAppliedDetail is what a modification not applied means, for the direction it was in.
+func notAppliedDetail(req lisequence.Request) string {
+	if req.Duplicating {
+		return "the user plane did not apply a duplication this element has acknowledged; " +
+			"content interception is not running for a session it covers"
+	}
+
+	return "the user plane did not apply the removal of a duplication this element has " +
+		"withdrawn; a session may still be duplicated under authority that has gone"
+}
+
+// givenUp reports whether this element has given up on a modification for req's session and UPF
+// and none has applied there since.
+func (s *subsystem) givenUp(req lisequence.Request) bool {
+	s.modMu.Lock()
+	defer s.modMu.Unlock()
+
+	_, failed := s.modFailed[modKey{seid: req.SEID, nodeID: req.NodeID}]
+
+	return failed
+}
+
+// leaveForTheNextPass marks the forwarding FARs a given-up modification left cleared, at the
+// UPF it went to, as owed again, without sending. The session's own next modification sends
+// every FAR marked for update, and an LI pass over the session (an activation, a withdrawal, a
+// restore, an establishment answer) sends when one is owed (see farUpdateOwed).
+func (s *subsystem) leaveForTheNextPass(req lisequence.Request) {
+	sc := smfctx.GetSMContextBySEID(req.SEID)
+	if sc == nil {
+		return
+	}
+
+	sc.SMLock.Lock()
+	defer sc.SMLock.Unlock()
+
+	if sc.Tunnel == nil {
+		return
+	}
+	forEachForwardingFARAt(sc, req.NodeID, func(far *smfctx.FAR) {
+		if far.State == smfctx.RULE_CREATE {
+			far.State = smfctx.RULE_UPDATE
+		}
+	})
 }
 
 // resend re-marks the forwarding FARs the refused send cleared and sends the modification

@@ -1058,7 +1058,7 @@ func (s *subsystem) applyToRestored(sc *smfctx.SMContext, at time.Time) {
 	if len(iriTasks) > 0 && ueEndpoint(sc) != nil {
 		event = smfStartOfInterception(sc)
 	}
-	if s.applyCC(sc) {
+	if s.applyCC(sc) || farUpdateOwed(sc) {
 		s.modifySession(sc)
 	}
 	s.triggerCC(sc)
@@ -1292,7 +1292,7 @@ func (s *subsystem) modifyInterception(prev, next types.InterceptTask) {
 		// task covered, against the task set as it now stands. It produces no records,
 		// and prev is the task being replaced.
 		s.scanSessions(prev, false, func(sc *smfctx.SMContext) any {
-			if s.applyCC(sc) {
+			if s.applyCC(sc) || farUpdateOwed(sc) {
 				s.modifySession(sc)
 			}
 
@@ -1323,7 +1323,7 @@ func (s *subsystem) reportStartOfInterception(task types.InterceptTask, already 
 		if wantIRI && ueEndpoint(sc) != nil && !covered(already, sc) {
 			event = smfStartOfInterception(sc)
 		}
-		if s.applyCC(sc) {
+		if s.applyCC(sc) || farUpdateOwed(sc) {
 			s.modifySession(sc)
 		}
 		// Task the serving UPFs for this warrant too: the FARs now duplicate, but
@@ -1359,7 +1359,7 @@ func (s *subsystem) reportDeactivation(task types.InterceptTask) {
 	// deactivation runs *because* the task was removed, so requiring it to still be in
 	// the store would leave every withdrawn warrant's duplication running.
 	s.scanSessions(task, false, func(sc *smfctx.SMContext) any {
-		if s.applyCC(sc) {
+		if s.applyCC(sc) || farUpdateOwed(sc) {
 			s.modifySession(sc)
 		}
 		return nil
