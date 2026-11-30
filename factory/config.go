@@ -107,7 +107,12 @@ type Li struct {
 	Destinations []LiDestination `yaml:"destinations,omitempty"`
 
 	AdmfURL string `yaml:"admfUrl"` // ADMF X1 endpoint for NE-initiated issue reports (optional)
-	AdmfID  string `yaml:"admfId"`  // responsible ADMF identifier (for reports)
+	// admfId is the responsible ADMF's identifier, and it is the only authorisation of an
+	// inbound X1 request: it is matched against the identifier the peer's certificate binds.
+	// Set it. Unset, any certificate the LI CA issued that binds its own identifier can task
+	// this element — a UPF's, an AMF's, an MDF's or another SMF's — since the binding carries
+	// no role. It also addresses the reports sent to admfUrl.
+	AdmfID string `yaml:"admfId"`
 	// The X1 keepalive procedure of ETSI TS 103 221-1 clause 6.6.2, which runs unless
 	// keepaliveDisabled is set: the clause enables it by default. keepaliveTimeout is
 	// TIME_P2, the silence after which the element reports fault 9050 (default 1h);
