@@ -158,27 +158,53 @@ func TestAScanSkipsASessionThatEndedAfterItWasMatched(t *testing.T) {
 		State:    types.TaskActive,
 	}
 
-	sub, _, snd := scanFixture(t, task, 3)
+	// SmStateRelease as markReleasedAndBuild ends a session; SmStatePfcpRelease as an N4-timeout
+	// release does, which untasks the session and then waits for the deletion with the lock free.
+	for _, state := range []smfctx.SMContextState{smfctx.SmStateRelease, smfctx.SmStatePfcpRelease} {
+		t.Run(state.String(), func(t *testing.T) {
+			sub, _, snd := scanFixture(t, task, 3)
 
-	// After the first record, every matched session ends, as markReleasedAndBuild ends one: the
-	// state changes under the lock, and the tunnel stays.
-	beforeScanRecord = func() {
-		smfctx.RangeSMContexts(func(sc *smfctx.SMContext) bool {
-			sc.SMLock.Lock()
-			sc.SMContextState = smfctx.SmStateRelease
-			sc.SMLock.Unlock()
+			// After the first record, every matched session ends: the state changes under the
+			// lock, and the tunnel stays.
+			beforeScanRecord = func() {
+				smfctx.RangeSMContexts(func(sc *smfctx.SMContext) bool {
+					sc.SMLock.Lock()
+					sc.SMContextState = state
+					sc.SMLock.Unlock()
 
-			return true
+					return true
+				})
+				beforeScanRecord = nil
+			}
+			t.Cleanup(func() { beforeScanRecord = nil })
+
+			sub.reportStartOfInterception(task, nil)
+			sub.scans.Wait()
+
+			if n := snd.count(); n > 1 {
+				t.Errorf("the scan delivered %d records, want at most 1 (the one before the sessions "+
+					"ended): each later one reports interception starting on a session already released", n)
+			}
 		})
-		beforeScanRecord = nil
 	}
-	t.Cleanup(func() { beforeScanRecord = nil })
+}
 
-	sub.reportStartOfInterception(task, nil)
-	sub.scans.Wait()
-
-	if n := snd.count(); n > 1 {
-		t.Errorf("the scan delivered %d records, want at most 1 (the one before the sessions ended): "+
-			"each later one reports interception starting on a session already released", n)
+// A session whose user-plane revert failed is marked SmStatePfcpRelease and stays up, so it is
+// not ended: its traffic still flows, and a warrant covering it still applies.
+func TestASessionWhoseRevertFailedIsNotEnded(t *testing.T) {
+	for _, c := range []struct {
+		state        smfctx.SMContextState
+		revertFailed bool
+		want         bool
+	}{
+		{smfctx.SmStateActive, false, false},
+		{smfctx.SmStateRelease, false, true},
+		{smfctx.SmStatePfcpRelease, false, true},
+		{smfctx.SmStatePfcpRelease, true, false},
+	} {
+		sc := &smfctx.SMContext{SMContextState: c.state, RevertFailed: c.revertFailed}
+		if got := ended(sc); got != c.want {
+			t.Errorf("ended(state %v, revert failed %v) = %v, want %v", c.state, c.revertFailed, got, c.want)
+		}
 	}
 }

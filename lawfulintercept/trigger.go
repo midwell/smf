@@ -1133,7 +1133,7 @@ func (s *subsystem) retriggerAt(nodeID string) {
 
 		// The same skip the activation scan makes: a session that has ended belongs to its
 		// teardown, which withdraws its triggers.
-		if sc.SMContextState == smfctx.SmStateRelease || sc.LocalPurged.Load() || sc.SupersededByAnother() {
+		if ended(sc) {
 			return true
 		}
 		s.triggerCCAt(sc, func(sc *smfctx.SMContext) []upfSession {

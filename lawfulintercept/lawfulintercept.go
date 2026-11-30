@@ -1032,8 +1032,7 @@ func SessionRestored(sc *smfctx.SMContext) {
 func (s *subsystem) applyToRestored(sc *smfctx.SMContext, at time.Time) {
 	sc.SMLock.Lock()
 	// The checks a scan makes before acting on a session it matched.
-	if sc.SMContextState == smfctx.SmStateRelease || sc.SMContextState == smfctx.SmStatePfcpRelease ||
-		sc.LocalPurged.Load() || sc.SupersededByAnother() {
+	if ended(sc) {
 		sc.SMLock.Unlock()
 
 		return
@@ -1470,7 +1469,7 @@ func (s *subsystem) scanSessions(task types.InterceptTask, underAuthority bool, 
 			// it then would send a modification for a dead SEID and claim a trigger nothing
 			// withdraws again. A deactivation scan loses nothing by the skip, since the
 			// teardown took the duplication down.
-			if sc.SMContextState == smfctx.SmStateRelease || sc.LocalPurged.Load() || sc.SupersededByAnother() {
+			if ended(sc) {
 				sc.SMLock.Unlock()
 
 				continue
@@ -1527,6 +1526,22 @@ func (s *subsystem) scanSessions(task types.InterceptTask, underAuthority bool, 
 			}
 		}
 	}()
+}
+
+// ended reports whether sc belongs to its teardown, which reports its release and withdraws its
+// triggers, so that tasking applied to it now would outlive it: released, purged, superseded by
+// another session, or having its PFCP session deleted. Caller holds sc.SMLock.
+//
+// A session whose user-plane revert failed is marked SmStatePfcpRelease and stays up (see
+// RevertFailed), so that mark alone does not end it here: its traffic still flows.
+//
+// SmStatePfcpRelease is the window an N4-timeout release opens between untasking the session and
+// deleting it: a scan reaching it there claimed a trigger nothing withdrew unless a later release
+// came.
+func ended(sc *smfctx.SMContext) bool {
+	return sc.SMContextState == smfctx.SmStateRelease ||
+		(sc.SMContextState == smfctx.SmStatePfcpRelease && !sc.RevertFailed) ||
+		sc.LocalPurged.Load() || sc.SupersededByAnother()
 }
 
 // beforeScanRecord is called between the sessions an activation scan walks. Set only by
