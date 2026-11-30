@@ -204,6 +204,9 @@ func (smf *SMF) Start() {
 		adapter.TriggerCC = lawfulintercept.TriggerCC
 		// And the answer to this element's own PFCP modifications, for the same reason.
 		adapter.LIModificationAnswered = lawfulintercept.ModificationAnswered
+		// And the sessions the datastore serves back after a restart, which no warrant's scan
+		// can have found. The context package may not import lawfulintercept either.
+		smfContext.SessionRestored = lawfulintercept.SessionRestored
 		if err := lawfulintercept.Init(liConfig(li, liBlockErr)); err != nil {
 			// Do not name the subsystem or echo err (which carries LI-identifying
 			// text) on the general operator log: that would reveal to an unauthorized

@@ -407,6 +407,26 @@ type SMContext struct {
 	// carries were allocated by an earlier incarnation, so releasing it frees none of them here. It is
 	// not re-installed on a user plane that restarts.
 	restoredFromStore bool `json:"-" yaml:"-" bson:"-"`
+	// restoreAnnounced is set once SessionRestored has been told of this context, so it is told
+	// once however many lookups find it.
+	restoreAnnounced atomic.Bool
+}
+
+// SessionRestored, when set, is told of each session GetSMContext serves from the datastore, once,
+// after the session is in the pool and outside the locks admitting it took. Lawful Interception
+// sets it: a warrant provisioned while the session was only in the datastore was applied to the
+// sessions in the pool, and this one was not among them. Nil otherwise, which costs a restore
+// nothing.
+var SessionRestored func(*SMContext)
+
+// announceRestored tells SessionRestored of a session a lookup has just served from the datastore.
+func announceRestored(smContext *SMContext) {
+	if SessionRestored == nil || smContext == nil || !smContext.restoredFromStore {
+		return
+	}
+	if smContext.restoreAnnounced.CompareAndSwap(false, true) {
+		SessionRestored(smContext)
+	}
 }
 
 func canonicalName(identifier string, pduSessID int32) (canonical string) {
@@ -742,6 +762,7 @@ func GetSMContext(ref string) (smContext *SMContext) {
 			// A stored session superseded by a later one for the same PDU session is released here
 			// rather than served as live.
 			smContext = admitRestored(dbContext)
+			announceRestored(smContext)
 		}
 	}
 

@@ -995,6 +995,75 @@ func ApplyCCAfterEstablishment(sc *smfctx.SMContext) {
 	}
 }
 
+// SessionRestored applies the warrants this element holds to a session the datastore has just
+// served back into the pool. Silent no-op unless LI is configured.
+//
+// A warrant's scan walks the sessions in the pool, and after a restart of this element a session
+// is only there once a request names it. So a warrant provisioned before then — the ADMF
+// re-provisioning after taskingAbsent, typically — found no session for its target and applied to
+// none, and the session that comes back later would carry neither duplication nor a trigger, with
+// nothing reported: content not intercepted for the rest of the session under a warrant this
+// element acknowledged. This is the scan's visit, made when the session arrives.
+//
+// On its own goroutine, as a scan is: it is called on the request that restored the session,
+// which may hold locks of its own, and it takes the session's lock. The instant is the restore's.
+// A warrant whose scan reaches the session as well, activated in the same moment, can report its
+// start twice; a duplicate record is the lesser fault than a missing one.
+func SessionRestored(sc *smfctx.SMContext) {
+	sub := active.Load()
+	if sub == nil || sc == nil {
+		return
+	}
+	at := time.Now()
+	sub.scans.Add(1)
+	go func() {
+		defer sub.scans.Done()
+		sub.applyToRestored(sc, at)
+	}()
+}
+
+// applyToRestored is SessionRestored's work: what an activation scan does for a session, for
+// every warrant that covers it now.
+func (s *subsystem) applyToRestored(sc *smfctx.SMContext, at time.Time) {
+	sc.SMLock.Lock()
+	// The checks a scan makes before acting on a session it matched.
+	if sc.SMContextState == smfctx.SmStateRelease || sc.SMContextState == smfctx.SmStatePfcpRelease ||
+		sc.LocalPurged.Load() || sc.SupersededByAnother() {
+		sc.SMLock.Unlock()
+
+		return
+	}
+	tasks := s.matchingTasks(sc)
+	corr := correlationOf(sc)
+	if len(tasks) == 0 || corr == ([8]byte{}) {
+		sc.SMLock.Unlock()
+
+		return
+	}
+	subjectIDs := targetsOf(sc)
+	var iriTasks []types.InterceptTask
+	for _, t := range tasks {
+		if t.WantsProduct(types.ProductIRI) {
+			iriTasks = append(iriTasks, t)
+		}
+	}
+	var event any
+	// As in reportStartOfInterception: a session with no address is not one this record can
+	// describe.
+	if len(iriTasks) > 0 && ueEndpoint(sc) != nil {
+		event = smfStartOfInterception(sc)
+	}
+	if s.applyCC(sc) {
+		s.modifySession(sc)
+	}
+	s.triggerCC(sc)
+	sc.SMLock.Unlock()
+
+	if event != nil {
+		s.deliverIRI(iriTasks, corr, subjectIDs, at, event)
+	}
+}
+
 // farUpdateOwed reports whether any of sc's forwarding FARs is still marked
 // RULE_UPDATE, that is, changed and not yet sent. Caller holds sc.SMLock.
 func farUpdateOwed(sc *smfctx.SMContext) bool {
