@@ -68,6 +68,9 @@ func outcomeFixture(t *testing.T) (*subsystem, *admfStub, func() int) {
 		reporter: x1.NewReporter(admf.srv.URL, testADMFID, testNEID, admf.clientTLS()),
 	}
 	waitForScans(t, sub)
+	prevBackoff := modificationRetryBackoff
+	modificationRetryBackoff = time.Millisecond
+	t.Cleanup(func() { modificationRetryBackoff = prevBackoff })
 
 	var (
 		mu   sync.Mutex
@@ -500,5 +503,63 @@ func TestAModificationGivenUpOnIsLeftForTheNextPass(t *testing.T) {
 
 	if passed.Load() != 1 {
 		t.Errorf("the LI pass sent %d modifications for the owed FARs, want 1 (%d sent before)", passed.Load(), sent())
+	}
+}
+
+// A refusal or a failed send is re-sent after a wait, not at once: a send that fails at once (no
+// PFCP socket, an adapter refusing the connection) used all three attempts within a millisecond.
+// The wait is taken without the session lock.
+func TestARetryWaitsWithoutTheSessionLock(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	modificationRetryBackoff = 60 * time.Millisecond
+	sc := duplicatingSession(t)
+	req := lisequence.Request{SEID: sc.PFCPContext[trigNodeA].LocalSEID, NodeID: trigNodeA, Duplicating: true}
+
+	var (
+		mu    sync.Mutex
+		times []time.Time
+	)
+	// Every send fails at once and is handed back as not applied, as send.go hands it over.
+	sessionModifier = func(sc *smfctx.SMContext) error {
+		mu.Lock()
+		times = append(times, time.Now())
+		mu.Unlock()
+		forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_CREATE })
+		ModificationAnswered(req, 0, false)
+
+		return nil
+	}
+
+	start := time.Now()
+	ModificationAnswered(req, 0, false)
+	time.Sleep(20 * time.Millisecond)
+	if !sc.SMLock.TryLock() {
+		t.Error("the session lock is held while the retry waits")
+	} else {
+		sc.SMLock.Unlock()
+	}
+	// Waited for the attempts' goroutines and the last one's give-up.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		n := len(times)
+		mu.Unlock()
+		if n >= maxModificationAttempts-1 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	sub.resends.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(times) != maxModificationAttempts-1 {
+		t.Fatalf("%d re-sends, want %d", len(times), maxModificationAttempts-1)
+	}
+	if gap := times[0].Sub(start); gap < 60*time.Millisecond {
+		t.Errorf("the first re-send came %v after the failure, want at least 60ms", gap)
+	}
+	if gap := times[1].Sub(times[0]); gap < 120*time.Millisecond {
+		t.Errorf("the second re-send came %v after the first, want at least 120ms", gap)
 	}
 }

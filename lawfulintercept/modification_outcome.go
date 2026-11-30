@@ -20,11 +20,20 @@ import (
 //
 // Bounded because a datapath that refuses is refusing for a reason this element cannot fix,
 // and a retry loop against it is a loop with no exit — the same mistake the withdrawal path
-// documents for a POI answering "XID not held". Two retries cover a lost datagram and a UPF
-// that was mid-restart; past that, what an operator needs is to be told, not for this
+// documents for a POI answering "XID not held". Two retries cover a lost datagram or answer,
+// and a send that failed for a moment: a refusal or a failed send is retried after
+// modificationRetryBackoff and then twice that, an unanswered one after the sweep finds it
+// (30 to 40 s apart). They do not wait out a UPF that is restarting; that UPF's restart is
+// detected and handled as such. Past that, what an operator needs is to be told, not for this
 // element to keep asking — and the FARs are left marked for update, so the next modification
 // of the session, or the next LI pass over it, carries them (leaveForTheNextPass).
 const maxModificationAttempts = 3
+
+// modificationRetryBackoff is the wait before the first re-send of an LI modification that
+// was refused or did not leave; the second waits twice as long. Without it a send that fails
+// at once (no PFCP socket, an adapter refusing the connection) used all three attempts within
+// a millisecond. The wait is taken with no lock held. A variable so tests need not wait.
+var modificationRetryBackoff = 500 * time.Millisecond
 
 // modificationSweepInterval is how often the element looks for LI modifications no answer
 // arrived for. Short enough that an interception which never started is noticed in the same
@@ -168,7 +177,8 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 		return
 	}
 
-	if s.attemptsFor(req) >= maxModificationAttempts {
+	attempts := s.attemptsFor(req)
+	if attempts >= maxModificationAttempts {
 		s.giveUpOn(req)
 
 		// **Two channels, because they carry different things and only one of them may name
@@ -214,6 +224,8 @@ func (s *subsystem) modificationNotApplied(req lisequence.Request) {
 	s.resends.Add(1)
 	go func() {
 		defer s.resends.Done()
+		// Waited with no lock held; resend takes the session lock after it.
+		time.Sleep(modificationRetryBackoff << (attempts - 1))
 		s.resend(req)
 	}()
 }
