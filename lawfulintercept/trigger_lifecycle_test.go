@@ -575,3 +575,38 @@ func TestAnUndeliverableWarrantIsReportedOncePerSession(t *testing.T) {
 		t.Errorf("the warrant was reported undeliverable %d times for one session, want once", len(undeliverable))
 	}
 }
+
+// A claim ForgetPOI discarded is one the POI may still hold, and until the POI is reconciled a
+// withdrawal must still reach it. A ModifyTask that narrows the warrant withdraws the triggers of
+// the sessions it no longer covers, the discarded ones among them: deciding which from the
+// installed claims alone left a discarded trigger at the POI for a session the warrant no longer
+// covers.
+func TestANarrowingModificationWithdrawsADiscardedClaim(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	prev := types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}
+	next := prev
+	next.Targets = []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543299"}}
+
+	sc := pooledSession(t, testSUPI, 5)
+	s.installFor(sc.Ref, []types.InterceptTask{prev},
+		[]upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}, 7)
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+	if n := s.triggers.ForgetPOI(trigNodeA); n != 1 {
+		t.Fatalf("ForgetPOI discarded %d claims, want 1", n)
+	}
+
+	if !s.store.Activate(next) {
+		t.Fatal("storing the modified task")
+	}
+	s.modifyInterception(prev, next)
+
+	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
+	awaitPending(t, s.triggers, 0)
+}

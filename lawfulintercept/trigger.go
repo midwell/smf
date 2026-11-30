@@ -2973,19 +2973,19 @@ func (s *subsystem) retriggerWarrant(next types.InterceptTask) {
 }
 
 // sessionsWithTriggers returns the session references this registry holds triggers for
-// under one warrant.
+// under one warrant: installed claims, and the claims ForgetPOI discarded at a POI not yet
+// reconciled, which that POI may still hold and a withdrawal must still reach.
 //
 // It is what bounds the modification path, and it is bounded correctly rather than
-// merely narrowed: `keep` has exactly one consumer, takeForWarrantExcept, which tests
-// it while iterating this warrant's installed triggers. A session no trigger exists for
-// could never be consulted, so computing an answer for it would be work whose result is
-// unobservable.
+// merely narrowed: the set it feeds, the sessions to withdraw, has exactly one consumer,
+// takeForWarrantSessions, which tests it while iterating this warrant's installed and
+// discarded claims. A session no claim exists for could never be consulted, so computing
+// an answer for it would be work whose result is unobservable.
 //
 // The alternative, walking every live session and taking every session's lock per
-// modification, would run on the X1 request goroutine, so a provisioning function's answer
-// would take time proportional to the element's subscriber population. Which of the triggers
-// this element holds a modified task still covers is a fact about the registry, and the
-// registry knows it.
+// modification, would take time proportional to the element's subscriber population on the
+// warrant's queue, ahead of its installs and relabels. Which of the triggers this element
+// holds a modified task still covers is a fact about the registry, and the registry knows it.
 //
 // A session served by several UPFs holds a trigger per UPF and appears once here.
 func (r *triggerRegistry) sessionsWithTriggers(warrant types.XID) []string {
@@ -2993,14 +2993,17 @@ func (r *triggerRegistry) sessionsWithTriggers(warrant types.XID) []string {
 	defer r.mu.Unlock()
 
 	var out []string
-	for key := range r.installed {
+	note := func(key string) {
 		w, session, _, ok := parseTriggerKey(key)
-		if !ok || w != string(warrant) {
-			continue
-		}
-		if !slices.Contains(out, session) {
+		if ok && w == string(warrant) && !slices.Contains(out, session) {
 			out = append(out, session)
 		}
+	}
+	for key := range r.installed {
+		note(key)
+	}
+	for _, discarded := range r.discarded {
+		note(discarded.key)
 	}
 
 	return out
