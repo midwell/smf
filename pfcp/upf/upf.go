@@ -72,6 +72,10 @@ func heartbeatUpf(upf *context.UPF) {
 		// heartbeats. The UPF is still declared lost; that transition is an association-state change,
 		// not a send, so it is logged rather than booked against the send-failure metric.
 		logger.PfcpLog.Errorf("pfcp heartbeat failure for UPF: [%v]", upf.NodeID)
+		// This branch is taken on every heartbeat interval until the UPF answers again, and only
+		// the first is the loss: the heartbeats that reached the limit were sent while it was
+		// associated.
+		lost := upf.UPFStatus == context.AssociatedSetUpSuccess
 		upf.UPFStatus = context.NotAssociated
 
 		// Lawful Interception: this UPF has stopped answering, so what it holds is
@@ -85,9 +89,19 @@ func heartbeatUpf(upf *context.UPF) {
 		// Discarding them is the same conclusion the heartbeat mismatch and the
 		// re-association paths reach, by the route that reaches it first: a claim
 		// that cannot be true must not be treated as one.
-		lawfulintercept.POIRestarted(upf.NodeID)
+		//
+		// Once per loss. Repeated on every interval, it discarded the triggers each
+		// keepalive round had just re-installed at a POI whose X1 still answered (an
+		// adapter outage stops PFCP only), so every intercepted session there lost its
+		// content for a moment once a minute, with a restart reported each time.
+		if lost {
+			poiRestarted(upf.NodeID)
+		}
 	}
 }
+
+// poiRestarted is lawfulintercept.POIRestarted, held here so a test can count the calls.
+var poiRestarted = lawfulintercept.POIRestarted
 
 func ProbeInactiveUpfs() {
 	// Iterate through all UPFs and send PFCP request to inactive UPFs
