@@ -421,7 +421,8 @@ func Init(cfg Config) error {
 	if cfg.AdmfURL != "" {
 		reporter = x1.NewReporter(cfg.AdmfURL, cfg.AdmfID, cfg.NEID, mat.ClientTLS())
 	}
-	// Every report Init makes is sent asynchronously. Init runs on the network function's own
+	// Every report Init makes is sent asynchronously, here and in what it calls on the way
+	// (keepaliveConfig, configuredDestinations). Init runs on the network function's own
 	// start, before it registers with the NRF and starts PFCP, and a report is a POST bounded by
 	// the client timeout: sent in line, an ADMF that does not answer delayed the start of the whole
 	// SMF by that much, for an LI-provisioned element only.
@@ -584,7 +585,7 @@ func Init(cfg Config) error {
 			// the fail-closed choice, and the LIPF is told because the alternative is
 			// an ADMF that believes content interception is available when it is not.
 			if reporter != nil {
-				reporter.Notify(x1.NEIssueInvalidConfig,
+				reporter.NotifyAsync(x1.NEIssueInvalidConfig,
 					"content triggering configuration is ambiguous; no content interception is possible")
 			}
 
@@ -608,7 +609,7 @@ func Init(cfg Config) error {
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", cfg.X1Listen)
 	if err != nil {
 		if sub.reporter != nil {
-			sub.reporter.Notify(x1.NEIssueX1ListenFailed, "X1 listener bind failed")
+			sub.reporter.NotifyAsync(x1.NEIssueX1ListenFailed, "X1 listener bind failed")
 		}
 		// Everything built above that runs on its own is stopped, because this
 		// initialisation is over: the caller gets an error, nothing is stored in
@@ -2281,7 +2282,7 @@ func keepaliveConfig(cfg Config, reporter *x1.Reporter) x2x3.KeepaliveConfig {
 
 	report := func(format string, args ...any) {
 		if reporter != nil {
-			reporter.Notify(x1.NEIssueInvalidConfig, fmt.Sprintf(format, args...))
+			reporter.NotifyAsync(x1.NEIssueInvalidConfig, fmt.Sprintf(format, args...))
 		}
 	}
 
@@ -2336,7 +2337,7 @@ func configuredDestinations(dests []Destination, reporter *x1.Reporter) []x1.Con
 		out = append(out, entry)
 	}
 	if rejected > 0 {
-		reporter.Notify(x1.NEIssueInvalidConfig, fmt.Sprintf(
+		reporter.NotifyAsync(x1.NEIssueInvalidConfig, fmt.Sprintf(
 			"%d configured delivery destination(s) are unusable and were dropped; "+
 				"a task naming one will be refused", rejected))
 	}

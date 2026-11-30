@@ -4,7 +4,9 @@
 package lawfulintercept
 
 import (
+	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -240,22 +242,52 @@ func TestAnUnansweringADMFDoesNotDelayTheStart(t *testing.T) {
 	admf.mu.Unlock()
 	t.Cleanup(func() { active.Store(nil) })
 
-	for name, cfg := range map[string]Config{
-		"refused": {
-			NEID: testNEID, MDF2: testDestinationAddr, Cert: cert, Key: key, CACert: ca,
-			AdmfURL: admf.srv.URL, AdmfID: testADMFID,
-		},
-		"started": {
+	// A port something else keeps holding, for the bind failure.
+	held, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", testListenEphemeral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { held.Close() }) //nolint:errcheck // test
+
+	base := func() Config {
+		return Config{
 			NEID: testNEID, X1Listen: testListenEphemeral, MDF2: testDestinationAddr,
 			Cert: cert, Key: key, CACert: ca, AdmfURL: admf.srv.URL, AdmfID: testADMFID,
-		},
-	} {
-		start := time.Now()
-		_ = Init(cfg) //nolint:errcheck // the refusal is the "refused" case's fixture
-		if took := time.Since(start); took > 2*time.Second {
-			t.Errorf("%s: Init took %v against an ADMF that does not answer", name, took)
 		}
-		admf.await(t, "<") // the report did go out, and is being held
+	}
+	for _, c := range []struct {
+		name  string
+		shape func(*Config)
+	}{
+		{"no X1 listen address", func(c *Config) { c.X1Listen = "" }},
+		{"started, taskingAbsent", func(*Config) {}},
+		{"ambiguous triggering configuration", func(c *Config) {
+			c.UPFTriggers = []UPFTrigger{
+				{NodeID: trigNodeA, X1URL: testX1URLUPF1, NEID: testUPFNEID1},
+				{NodeID: trigNodeA, X1URL: "https://upf-2:8443/X1/NE", NEID: testUPFNEID2},
+			}
+		}},
+		{"X1 bind failed", func(c *Config) { c.X1Listen = held.Addr().String() }},
+		{"unusable X2/X3 keepalive timer", func(c *Config) { c.X2X3KeepaliveTimeP1 = "30" }},
+		{"unusable configured destination", func(c *Config) {
+			c.Destinations = []Destination{{DID: "not-a-uuid", DeliveryType: "X2Only", Address: testDestinationAddr}}
+		}},
+	} {
+		cfg := base()
+		c.shape(&cfg)
+		before := len(admf.received())
+		start := time.Now()
+		_ = Init(cfg) //nolint:errcheck // several cases are refusals, which are their fixture
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("%s: Init took %v against an ADMF that does not answer", c.name, took)
+		}
+		// The report did go out, and is being held.
+		for deadline := time.Now().Add(5 * time.Second); len(admf.received()) == before && time.Now().Before(deadline); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if len(admf.received()) == before {
+			t.Errorf("%s: no report reached the ADMF", c.name)
+		}
 		active.Store(nil)
 	}
 }
