@@ -374,9 +374,13 @@ func TestARefusedDuplicationIsAttributedToItsWarrant(t *testing.T) {
 }
 
 // TestTwoRefusingUPFsAreRetriedWithinTheBound covers a session duplicated at two UPFs that both
-// refuse. A re-send for one UPF's refusal must go to that UPF only: re-sending to every UPF
-// makes each refusal produce a refusal from both, and a UPF already given up on is asked again,
-// so the re-sends never stop.
+// refuse. A re-send for one UPF's refusal goes to that UPF only. And a UPF given up on is not
+// retried on its answers again: its FARs are left owed, so the other UPF's next re-send carries
+// them, and counting that refusal afresh restarted its attempts, which carried the other's owed
+// FARs in turn, without end.
+//
+// The answers are given by the test, in the one order that reaches the loop, rather than inline:
+// inline, the two UPFs' re-sends race, and the loop showed in about one run in five.
 func TestTwoRefusingUPFsAreRetriedWithinTheBound(t *testing.T) {
 	sub, _, _ := outcomeFixture(t)
 
@@ -397,37 +401,37 @@ func TestTwoRefusingUPFsAreRetriedWithinTheBound(t *testing.T) {
 	}}
 	sc.PFCPContext = map[string]*smfctx.PFCPSessionContext{}
 	sc.AllocateLocalSEIDForDataPath(sc.Tunnel.DataPathPool[1])
+	reqAt := func(ip string) lisequence.Request {
+		return lisequence.Request{SEID: sc.PFCPContext[ip].LocalSEID, NodeID: ip, Duplicating: true}
+	}
+	ipA, ipB := a.GetNodeIP(), b.GetNodeIP()
 
 	// The modifier as ModifySessionForLI and the send behave: one modification per UPF with a
-	// RULE_UPDATE FAR, which the send marks RULE_CREATE. Each UPF refuses, answering inline as
-	// the adapter does.
+	// RULE_UPDATE FAR, which the send marks RULE_CREATE. It records where each went; the test
+	// answers.
 	var (
-		calls   atomic.Int64
-		stopped atomic.Bool
+		mu     sync.Mutex
+		sentTo = map[string]int{}
 	)
 	sessionModifier = func(sc *smfctx.SMContext) error {
-		calls.Add(1)
-		if stopped.Load() {
-			return nil
-		}
-		sentTo := map[string]bool{}
-		for _, node := range []*smfctx.DataPathNode{a, b} {
-			forEachForwardingFARAt(sc, node.GetNodeIP(), func(far *smfctx.FAR) {
+		for _, ip := range []string{ipA, ipB} {
+			forEachForwardingFARAt(sc, ip, func(far *smfctx.FAR) {
 				if far.State == smfctx.RULE_UPDATE {
 					far.State = smfctx.RULE_CREATE
-					sentTo[node.GetNodeIP()] = true
+					mu.Lock()
+					sentTo[ip]++
+					mu.Unlock()
 				}
 			})
 		}
-		for ip := range sentTo {
-			ModificationAnswered(lisequence.Request{
-				SEID:        sc.PFCPContext[ip].LocalSEID,
-				NodeID:      ip,
-				Duplicating: true,
-			}, ie.CauseRequestRejected, true)
-		}
 
 		return nil
+	}
+	sent := func(ip string) int {
+		mu.Lock()
+		defer mu.Unlock()
+
+		return sentTo[ip]
 	}
 
 	// The first modification, to both UPFs.
@@ -435,22 +439,40 @@ func TestTwoRefusingUPFsAreRetriedWithinTheBound(t *testing.T) {
 	sub.modifySession(sc)
 	sc.SMLock.Unlock()
 
-	quiet := make(chan struct{})
-	go func() {
-		sub.resends.Wait()
-		close(quiet)
-	}()
-	select {
-	case <-quiet:
-	case <-time.After(5 * time.Second):
-		stopped.Store(true)
-		<-quiet
-		t.Fatalf("the re-sends to two refusing UPFs had not stopped after %d modifications", calls.Load())
+	// A refuses every attempt, and is given up on, its FARs left owed.
+	for range maxModificationAttempts {
+		answerAndWait(sub, reqAt(ipA), ie.CauseRequestRejected, true)
+	}
+	if !sub.givenUp(reqAt(ipA)) {
+		t.Fatal("A was not given up on after refusing every attempt")
+	}
+	if n := sent(ipA); n != maxModificationAttempts {
+		t.Fatalf("A was sent %d modifications, want %d", n, maxModificationAttempts)
 	}
 
-	// The first modification, then at most maxModificationAttempts-1 re-sends per UPF.
-	if n, bound := calls.Load(), int64(1+2*maxModificationAttempts); n > bound {
-		t.Errorf("two refusing UPFs took %d modifications, want at most %d", n, bound)
+	// B refuses once. Its re-send carries A's owed FARs.
+	answerAndWait(sub, reqAt(ipB), ie.CauseRequestRejected, true)
+	if n := sent(ipA); n != maxModificationAttempts+1 {
+		t.Fatalf("B's re-send carried A %d times in all, want %d: the owed FARs were not left owed",
+			n, maxModificationAttempts+1)
+	}
+
+	// A refuses what B's re-send carried. Not retried: A was given up on.
+	answerAndWait(sub, reqAt(ipA), ie.CauseRequestRejected, true)
+	if n := sent(ipA); n != maxModificationAttempts+1 {
+		t.Errorf("A, given up on, was re-sent on its next refusal (%d sends): its attempts were "+
+			"counted afresh, and with B's re-sends carrying its owed FARs the re-sends never stop", n)
+	}
+
+	// B runs out too, and the re-sends stop.
+	answerAndWait(sub, reqAt(ipB), ie.CauseRequestRejected, true)
+	answerAndWait(sub, reqAt(ipA), ie.CauseRequestRejected, true)
+	answerAndWait(sub, reqAt(ipB), ie.CauseRequestRejected, true)
+	if !sub.givenUp(reqAt(ipB)) {
+		t.Error("B was not given up on after refusing every attempt")
+	}
+	if total := sent(ipA) + sent(ipB); total > 1+2*maxModificationAttempts+2 {
+		t.Errorf("two refusing UPFs took %d sends, want at most %d", total, 1+2*maxModificationAttempts+2)
 	}
 }
 
@@ -515,19 +537,38 @@ func TestAModificationGivenUpOnIsLeftForTheNextPass(t *testing.T) {
 // The wait is taken without the session lock.
 func TestARetryWaitsWithoutTheSessionLock(t *testing.T) {
 	sub, _, _ := outcomeFixture(t)
-	modificationRetryBackoff = 60 * time.Millisecond
+	modificationRetryBackoff = 150 * time.Millisecond
 	sc := duplicatingSession(t)
 	req := lisequence.Request{SEID: sc.PFCPContext[trigNodeA].LocalSEID, NodeID: trigNodeA, Duplicating: true}
 
+	// Each wait: can the session lock be taken while it lasts? Probed 40 ms into the 150 ms wait,
+	// so not at its start, where the answer that started this retry may still be inside the
+	// re-send that holds the lock, which releases it as it returns. Held through the wait, it
+	// would be taken only once the wait ended, over 100 ms later.
 	var (
-		mu    sync.Mutex
-		times []time.Time
+		lockHeld atomic.Int32
+		probes   sync.WaitGroup
 	)
+	duringRetryWait = func(lisequence.Request) {
+		probes.Add(1)
+		go func() {
+			defer probes.Done()
+			time.Sleep(40 * time.Millisecond)
+			start := time.Now()
+			sc.SMLock.Lock()
+			waited := time.Since(start)
+			sc.SMLock.Unlock()
+			if waited > 75*time.Millisecond {
+				lockHeld.Add(1)
+			}
+		}()
+	}
+	t.Cleanup(func() { duringRetryWait = nil })
+
 	// Every send fails at once and is handed back as not applied, as send.go hands it over.
+	sends := make(chan time.Time, maxModificationAttempts)
 	sessionModifier = func(sc *smfctx.SMContext) error {
-		mu.Lock()
-		times = append(times, time.Now())
-		mu.Unlock()
+		sends <- time.Now()
 		forEachForwardingFAR(sc, func(far *smfctx.FAR) { far.State = smfctx.RULE_CREATE })
 		ModificationAnswered(req, 0, false)
 
@@ -536,34 +577,25 @@ func TestARetryWaitsWithoutTheSessionLock(t *testing.T) {
 
 	start := time.Now()
 	ModificationAnswered(req, 0, false)
-	time.Sleep(20 * time.Millisecond)
-	if !sc.SMLock.TryLock() {
-		t.Error("the session lock is held while the retry waits")
-	} else {
-		sc.SMLock.Unlock()
-	}
-	// Waited for the attempts' goroutines and the last one's give-up.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		mu.Lock()
-		n := len(times)
-		mu.Unlock()
-		if n >= maxModificationAttempts-1 || time.Now().After(deadline) {
-			break
+	var times []time.Time
+	for range maxModificationAttempts - 1 {
+		select {
+		case at := <-sends:
+			times = append(times, at)
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d re-sends after 5 s, want %d", len(times), maxModificationAttempts-1)
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	sub.resends.Wait()
+	probes.Wait()
 
-	mu.Lock()
-	defer mu.Unlock()
-	if len(times) != maxModificationAttempts-1 {
-		t.Fatalf("%d re-sends, want %d", len(times), maxModificationAttempts-1)
+	if n := lockHeld.Load(); n != 0 {
+		t.Errorf("the session lock could not be taken during %d retry waits", n)
 	}
-	if gap := times[0].Sub(start); gap < 60*time.Millisecond {
-		t.Errorf("the first re-send came %v after the failure, want at least 60ms", gap)
+	if gap := times[0].Sub(start); gap < 150*time.Millisecond {
+		t.Errorf("the first re-send came %v after the failure, want at least 150ms", gap)
 	}
-	if gap := times[1].Sub(times[0]); gap < 120*time.Millisecond {
-		t.Errorf("the second re-send came %v after the first, want at least 120ms", gap)
+	if gap := times[1].Sub(times[0]); gap < 300*time.Millisecond {
+		t.Errorf("the second re-send came %v after the first, want at least 300ms", gap)
 	}
 }

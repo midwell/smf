@@ -51,6 +51,51 @@ func ccTaskFor(supi string) types.InterceptTask {
 	}
 }
 
+// Each way a modification is not applied reaches the given-up state: a refusal, an answer that
+// never came (the sweep), and a send that never left (send.go hands it over as unanswered).
+func TestEveryRouteReachesTheGivenUpState(t *testing.T) {
+	for name, route := range map[string]func(*subsystem, lisequence.Request){
+		"refused":    func(_ *subsystem, req lisequence.Request) { ModificationAnswered(req, ie.CauseRequestRejected, true) },
+		"unanswered": func(sub *subsystem, req lisequence.Request) { sub.sweepModifications([]lisequence.Request{req}) },
+		"not sent":   func(_ *subsystem, req lisequence.Request) { ModificationAnswered(req, 0, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			sub, _, _ := outcomeFixture(t)
+			countingModifier(t)
+			sc := duplicatingSession(t)
+			req := reqOf(sc, true)
+
+			giveUp(sub, req, func() { route(sub, req) })
+
+			if !sub.givenUp(req) {
+				t.Errorf("after %d %s answers the modification is not given up on", maxModificationAttempts, name)
+			}
+		})
+	}
+}
+
+// A modification that applies ends the given-up state and the fault it recorded.
+func TestAnAppliedModificationEndsTheGivenUpState(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+	giveUp(sub, req, func() { ModificationAnswered(req, 0, false) })
+
+	ModificationAnswered(req, ie.CauseRequestAccepted, true)
+	sub.resends.Wait()
+
+	if sub.givenUp(req) {
+		t.Error("an applied modification left the given-up state")
+	}
+	sub.modMu.Lock()
+	n := len(sub.modFailed)
+	sub.modMu.Unlock()
+	if n != 0 {
+		t.Errorf("%d recorded failures after a modification applied", n)
+	}
+}
+
 // A withdrawal refused at a UPF already given up on is reported, though it is not retried: no
 // warrant covers the session once withdrawn, so no task fault can carry it, and duplication may
 // be continuing without authority.
@@ -194,4 +239,62 @@ func TestALateGiveUpMarksNothingThatApplied(t *testing.T) {
 	if owed {
 		t.Error("a give-up marked FARs owed after a modification for them applied")
 	}
+}
+
+// Each LI pass sends a session's owed FARs even where it changes nothing itself: the restore, the
+// withdrawal's scan, and the modification's scan of the sessions the previous task covered.
+func TestEveryLIPassSendsOwedFARs(t *testing.T) {
+	owe := func(sc *smfctx.SMContext, dupl bool) {
+		sc.SMLock.Lock()
+		forEachForwardingFAR(sc, func(far *smfctx.FAR) {
+			far.ApplyAction.Dupl = dupl
+			far.State = smfctx.RULE_UPDATE
+		})
+		sc.SMLock.Unlock()
+	}
+
+	t.Run("restore", func(t *testing.T) {
+		sub, _, _ := outcomeFixture(t)
+		sent := countingModifier(t)
+		sc := duplicatingSession(t)
+		sub.store.Activate(ccTaskFor("262019876543210"))
+		owe(sc, true)
+
+		sub.applyToRestored(sc, time.Now())
+
+		if n := sent.Load(); n != 1 {
+			t.Errorf("the restore sent %d modifications for owed FARs, want 1", n)
+		}
+	})
+
+	t.Run("withdrawal", func(t *testing.T) {
+		sub, _, _ := outcomeFixture(t)
+		sent := countingModifier(t)
+		sc := duplicatingSession(t)
+		owe(sc, false)
+
+		sub.reportDeactivation(ccTaskFor("262019876543210"))
+		sub.scans.Wait()
+
+		if n := sent.Load(); n != 1 {
+			t.Errorf("the withdrawal's scan sent %d modifications for owed FARs, want 1", n)
+		}
+	})
+
+	t.Run("modification", func(t *testing.T) {
+		sub, _, _ := outcomeFixture(t)
+		sent := countingModifier(t)
+		sc := duplicatingSession(t)
+		owe(sc, false)
+		prev := ccTaskFor("262019876543210")
+		next := ccTaskFor("262019876543299")
+		sub.store.Activate(next)
+
+		sub.modifyInterception(prev, next)
+		sub.scans.Wait()
+
+		if n := sent.Load(); n != 1 {
+			t.Errorf("the modification's scan sent %d modifications for owed FARs, want 1", n)
+		}
+	})
 }
