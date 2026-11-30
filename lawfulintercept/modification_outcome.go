@@ -418,15 +418,26 @@ func (s *subsystem) resend(req lisequence.Request) {
 // silence says this element does not know — and it recorded the duplication as applied
 // before it sent. So the two reach the same handling.
 //
-// It returns when stop is closed; production passes nil, because the condition can arise for
-// as long as this element can send a modification.
+// It returns when stop is closed, or when this subsystem is no longer the active one; production
+// passes nil, because the condition can arise for as long as this element can send a
+// modification.
 func (s *subsystem) watchModifications(stop <-chan struct{}) {
-	ticker := time.NewTicker(modificationSweepInterval)
+	s.watchModificationsEvery(modificationSweepInterval, stop)
+}
+
+// watchModificationsEvery is watchModifications on a tick of the given interval.
+func (s *subsystem) watchModificationsEvery(interval time.Duration, stop <-chan struct{}) {
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case now := <-ticker.C:
+			// A subsystem that is no longer the active one stops: what it would sweep and send
+			// again belongs to the one that is. In a deployment only Init stores it, once.
+			if active.Load() != s {
+				return
+			}
 			s.sweepModifications(lisequence.Expired())
 			s.retryGivenUp(now)
 		case <-stop:

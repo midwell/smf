@@ -35,7 +35,7 @@ func reqOf(sc *smfctx.SMContext, duplicating bool) lisequence.Request {
 }
 
 // giveUp makes the element give up on req, by the route the given answer takes.
-func giveUp(sub *subsystem, req lisequence.Request, answer func()) {
+func giveUp(sub *subsystem, answer func()) {
 	for range maxModificationAttempts {
 		answer()
 		sub.resends.Wait()
@@ -65,7 +65,7 @@ func TestEveryRouteReachesTheGivenUpState(t *testing.T) {
 			sc := duplicatingSession(t)
 			req := reqOf(sc, true)
 
-			giveUp(sub, req, func() { route(sub, req) })
+			giveUp(sub, func() { route(sub, req) })
 
 			if !sub.givenUp(req) {
 				t.Errorf("after %d %s answers the modification is not given up on", maxModificationAttempts, name)
@@ -80,7 +80,7 @@ func TestAnAppliedModificationEndsTheGivenUpState(t *testing.T) {
 	countingModifier(t)
 	sc := duplicatingSession(t)
 	req := reqOf(sc, true)
-	giveUp(sub, req, func() { ModificationAnswered(req, 0, false) })
+	giveUp(sub, func() { ModificationAnswered(req, 0, false) })
 
 	ModificationAnswered(req, ie.CauseRequestAccepted, true)
 	sub.resends.Wait()
@@ -103,7 +103,7 @@ func TestAWithdrawalRefusedAfterAGivenUpActivationIsReported(t *testing.T) {
 	sub, admf, _ := outcomeFixture(t)
 	countingModifier(t)
 	sc := duplicatingSession(t)
-	giveUp(sub, reqOf(sc, true), func() { ModificationAnswered(reqOf(sc, true), ie.CauseRequestRejected, true) })
+	giveUp(sub, func() { ModificationAnswered(reqOf(sc, true), ie.CauseRequestRejected, true) })
 
 	ModificationAnswered(reqOf(sc, false), ie.CauseRequestRejected, true)
 	sub.resends.Wait()
@@ -120,7 +120,7 @@ func TestAGivenUpModificationIsRetriedOnATimer(t *testing.T) {
 	sent := countingModifier(t)
 	sc := duplicatingSession(t)
 	req := reqOf(sc, true)
-	giveUp(sub, req, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
+	giveUp(sub, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
 	before := sent.Load()
 
 	sub.retryGivenUp(time.Now().Add(givenUpRetryInterval / 2))
@@ -149,7 +149,7 @@ func TestAWarrantChangeForgetsTheGivenUpState(t *testing.T) {
 	countingModifier(t)
 	sc := duplicatingSession(t)
 	req := reqOf(sc, true)
-	giveUp(sub, req, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
+	giveUp(sub, func() { ModificationAnswered(req, ie.CauseRequestRejected, true) })
 
 	task := ccTaskFor("262019876543210")
 	if !sub.store.Activate(task) {
@@ -297,4 +297,23 @@ func TestEveryLIPassSendsOwedFARs(t *testing.T) {
 			t.Errorf("the modification's scan sent %d modifications for owed FARs, want 1", n)
 		}
 	})
+}
+
+// A subsystem that is no longer the active one stops sweeping: what it would sweep and send again
+// belongs to the active one. Left running, the sweep of a subsystem an earlier initialisation
+// started went on re-sending its given-up modifications.
+func TestASweepStopsWhenItsSubsystemIsReplaced(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	active.Store(&subsystem{})
+
+	done := make(chan struct{})
+	go func() {
+		sub.watchModificationsEvery(time.Millisecond, nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep of a replaced subsystem is still running")
+	}
 }
