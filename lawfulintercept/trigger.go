@@ -2513,10 +2513,10 @@ func (r *triggerRegistry) takeForWarrant(warrant types.XID) []withdrawal {
 	return r.takeForWarrantExcept(warrant, nil)
 }
 
-// takeForWarrantExcept is takeForWarrant for a warrant whose task has been
-// modified rather than removed: the triggers for sessions in keep stay installed,
-// because the modified task still covers them and their interception is not
-// meant to be interrupted.
+// takeForWarrantExcept is takeForWarrant leaving the triggers of the sessions in keep. The
+// modification path does not use it: it names the sessions to withdraw (takeForWarrantSessions),
+// because a keep set computed from an earlier read of the registry also withdraws a trigger
+// claimed since (see retriggerWarrant).
 func (r *triggerRegistry) takeForWarrantExcept(warrant types.XID, keep map[string]bool) []withdrawal {
 	return r.take(func(w, session, _ string) bool {
 		return w == string(warrant) && !keep[session]

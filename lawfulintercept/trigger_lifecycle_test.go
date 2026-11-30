@@ -167,9 +167,10 @@ func TestAFailedInitWithdrawsNothingAndLeavesNothingRunning(t *testing.T) {
 // delivery identifier the ADMF has already superseded, with nothing anywhere
 // recording that the element applied them backwards.
 //
-// Installs need no ordering (plan skips a claimed triple, so two cannot overwrite
-// each other's state) and withdrawals own their own retry loop keyed by the pending
-// entry. This is the one that needed it.
+// Two installs cannot overwrite each other's state (plan skips a claimed triple) and
+// withdrawals own their own retry loop keyed by the pending entry; installs share the
+// relabels' queue only to be ordered against them (see
+// TestARelabelDoesNotOvertakeTheActivationItRelabels).
 //
 // The first propagation is made to complete *last*, which is what distinguishes the
 // property from the accident: with the two dispatched on bare goroutines the POI

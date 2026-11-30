@@ -109,9 +109,10 @@ type Li struct {
 	AdmfURL string `yaml:"admfUrl"` // ADMF X1 endpoint for NE-initiated issue reports (optional)
 	// admfId is the responsible ADMF's identifier, and it is the only authorisation of an
 	// inbound X1 request: it is matched against the identifier the peer's certificate binds.
-	// Set it. Unset, any certificate the LI CA issued that binds its own identifier can task
-	// this element — a UPF's, an AMF's, an MDF's or another SMF's — since the binding carries
-	// no role. It also addresses the reports sent to admfUrl.
+	// Set it. Unset, any certificate the LI CA issued that binds its own identifier as a UID
+	// attribute can task this element — a UPF's, an AMF's, an MDF's or another SMF's — since a
+	// UID binding carries no role (the annex G URN form names the role, and binds only as the
+	// ADMF). It also addresses the reports sent to admfUrl.
 	AdmfID string `yaml:"admfId"`
 	// The X1 keepalive procedure of ETSI TS 103 221-1 clause 6.6.2, which runs unless
 	// keepaliveDisabled is set: the clause enables it by default. keepaliveTimeout is

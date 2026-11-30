@@ -1381,9 +1381,10 @@ func (s *subsystem) reportDeactivation(task types.InterceptTask) {
 // either way: it visits every live session and takes every session's lock, so on the
 // caller's goroutine a provisioning function's answer would take time proportional to
 // the element's subscriber population, and any one of those acquisitions could queue
-// behind a PFCP handler holding that session's lock. Unlike the registry read in retriggerWarrant,
-// this walk cannot be bounded — which session a target holds is not indexed anywhere,
-// and finding out is the work — so what moves is the whole of it, not its cost.
+// behind a PFCP handler holding that session's lock. Unlike retriggerWarrant's, which the
+// registry bounds to the warrant's own triggers, this walk cannot be bounded — which session
+// a target holds is not indexed anywhere, and finding out is the work — so what moves is the
+// whole of it, not its cost.
 //
 // What must not move is the instant. It is the activation's, not the scan's, so it is
 // still taken here; reading it inside the goroutine would date every
