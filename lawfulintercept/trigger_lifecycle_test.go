@@ -507,3 +507,49 @@ func TestARelabelLeavesATriggerNotYetActivatedToItsInstall(t *testing.T) {
 		t.Errorf("a relabel would modify %d activated triggers, want 1", len(got))
 	}
 }
+
+// A ModifyTask that changes a warrant's targets reconciles the triggers held for it, and that
+// takes each covered session's lock. The X1 answer does not wait for it: a session's lock can be
+// held for a whole PFCP exchange, and the answer, under util's transition lock, held up every
+// other warrant's provisioning with it.
+func TestAModificationIsAnsweredWhileASessionItReconcilesIsBusy(t *testing.T) {
+	poi := newFakePOI(t)
+	s := triggerSubsystem(t, poi)
+
+	prev := types.InterceptTask{
+		XID:      testXIDPrimary,
+		Targets:  []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543210"}},
+		Products: []types.ProductType{types.ProductCC},
+		State:    types.TaskActive,
+	}
+	next := prev
+	next.Targets = []types.TargetIdentifier{{Type: types.TargetSUPI, Value: "262019876543299"}}
+
+	sc := pooledSession(t, testSUPI, 5)
+	s.installFor(sc.Ref, []types.InterceptTask{prev},
+		[]upfSession{{node: upfNode(trigNodeA), seid: 0x2632898145f4d191}}, 7)
+	awaitMessages(t, poi, "ActivateTaskRequest", 1)
+	if !s.store.Activate(next) {
+		t.Fatal("storing the modified task")
+	}
+
+	// Busy on another goroutine, as a PFCP exchange holds it.
+	locked := make(chan struct{})
+	go func() {
+		sc.SMLock.Lock()
+		close(locked)
+		time.Sleep(300 * time.Millisecond)
+		sc.SMLock.Unlock()
+	}()
+	<-locked
+	start := time.Now()
+	s.modifyInterception(prev, next)
+	took := time.Since(start)
+
+	if took > 100*time.Millisecond {
+		t.Errorf("the modification took %v with a session it reconciles busy", took)
+	}
+	// And the reconciliation still happens once the session is free: the session is no longer
+	// covered, so its trigger is withdrawn.
+	awaitMessages(t, poi, "DeactivateTaskRequest", 1)
+}

@@ -2519,6 +2519,13 @@ func (r *triggerRegistry) takeForWarrantExcept(warrant types.XID, keep map[strin
 	})
 }
 
+// takeForWarrantSessions is takeForWarrant for the sessions in drop only.
+func (r *triggerRegistry) takeForWarrantSessions(warrant types.XID, drop map[string]bool) []withdrawal {
+	return r.take(func(w, session, _ string) bool {
+		return w == string(warrant) && drop[session]
+	})
+}
+
 // forgetRestartedPOI discards the claims held for the POI serving one node, matched the way
 // every other trigger path matches it.
 //
@@ -2904,39 +2911,61 @@ func parseTriggerKey(key string) (warrant, session, nodeID string, ok bool) {
 // remains, so what changes is which of its sessions are tasked for content — and
 // a session tasked before and after keeps the trigger it has.
 //
-// The set of sessions to keep is computed first and the registry is then read
-// once, so no trigger installed for the new task can be withdrawn by the old
-// task's teardown: under one XID the two are the same key, and they are settled in
-// one pass rather than by two events racing.
+// It runs on the warrant's queue, not on the X1 request goroutine. Deciding which
+// sessions the task still covers takes each session's lock, and a session's lock can be
+// held for as long as a PFCP exchange takes (30 s with the UPF adapter, or a release
+// waiting on its answer): on the request goroutine, under util's transition lock, the
+// ModifyTask answer waited that long, and so did every other warrant's provisioning
+// queued behind it. On the queue it is ordered before the relabel modifyInterception
+// dispatches after it, and against the installs of this warrant's triggers.
 //
-// **It stays on the caller's goroutine, and that is load-bearing.** modifyInterception
-// runs this before reportStartOfInterception, whose triggerCC installs triggers for
-// sessions the modified task newly covers. Moving this to a goroutine would let that
-// installation land between the registry read here and takeForWarrantExcept below — and
-// the new trigger's session, absent from `keep`, would then be withdrawn by the pass that
-// was meant to leave it alone, which is the race the ordering above exists to prevent.
+// **What it computes is the set to withdraw, not the set to keep.** A scan of the
+// modified task can claim a trigger for a session it newly covers at any moment,
+// including between the registry read here and the take below. A set to keep, computed
+// from the read, would not name that session and the take would withdraw the trigger
+// just claimed; a set to withdraw does not name it either, and so leaves it alone. A
+// session in the set was read from the registry and found not covered by the task as
+// the store holds it now.
 //
-// It is safe to keep here because it costs no walk of the session pool: the work is
-// bounded by this warrant's own triggers (see sessionsWithTriggers), so a provisioning
-// function's answer does not scale with the element's subscriber population.
+// The task is read from the store when the job runs, so two ModifyTasks in a row settle
+// on the second. A task no longer held is the deactivation's, which takes every trigger.
 func (s *subsystem) retriggerWarrant(next types.InterceptTask) {
 	if s.triggers == nil {
 		return
 	}
+	xid := next.XID
+	s.triggers.dispatchForWarrant(xid, func() {
+		current, held := next, true
+		if s.store != nil {
+			current, held = s.store.Get(xid)
+		}
+		if !held {
+			return
+		}
 
-	var keep map[string]bool
-	if next.WantsProduct(types.ProductCC) {
-		// Bounded by this warrant's own triggers, not by the session population. See
-		// sessionsWithTriggers for why that is the whole of what the caller can act on.
-		keep = sessionsCovered(next, s.triggers.sessionsWithTriggers(next.XID))
-	}
+		var pending []withdrawal
+		if current.WantsProduct(types.ProductCC) {
+			// Bounded by this warrant's own triggers, not by the session population. See
+			// sessionsWithTriggers for why that is the whole of what the caller can act on.
+			refs := s.triggers.sessionsWithTriggers(xid)
+			covered := sessionsCovered(current, refs)
+			drop := make(map[string]bool, len(refs))
+			for _, ref := range refs {
+				if !covered[ref] {
+					drop[ref] = true
+				}
+			}
+			pending = s.triggers.takeForWarrantSessions(xid, drop)
+		} else {
+			// No content wanted, so no scan can be claiming a trigger for this warrant.
+			pending = s.triggers.takeForWarrant(xid)
+		}
+		if len(pending) == 0 {
+			return
+		}
 
-	pending := s.triggers.takeForWarrantExcept(next.XID, keep)
-	if len(pending) == 0 {
-		return
-	}
-
-	go s.deactivate(pending)
+		go s.deactivate(pending)
+	})
 }
 
 // sessionsWithTriggers returns the session references this registry holds triggers for
