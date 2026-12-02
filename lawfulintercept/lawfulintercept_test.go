@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/omec-project/nas/v2/nasMessage"
 	"github.com/omec-project/openapi/v2/models"
@@ -1361,11 +1360,15 @@ func TestWarrantActivatingDuringEstablishmentIsAppliedOnArrival(t *testing.T) {
 
 	done := make(chan struct{})
 	sub.scanSessions(task, true, func(*smfctx.SMContext) any { close(done); return nil })
+	// The scan is waited for, not given 50ms: one still walking when the session is established
+	// below would act on it then, so the deferral would go unasserted, and left running past the
+	// test it reads the next test's sessions.
+	sub.scans.Wait()
 	select {
 	case <-done:
 		t.Fatal("the X1 scan acted on a session whose PFCP session does not exist yet — " +
 			"it would be mutating rules the establishment path is still sending")
-	case <-time.After(50 * time.Millisecond):
+	default:
 	}
 
 	sc.SMLock.Lock()
@@ -1498,14 +1501,16 @@ func TestConcurrentEstablishmentAndTasking(t *testing.T) {
 		}
 	}()
 
-	// The X1 path: repeated tasking scans, each taking SMLock per session.
+	// The X1 path: repeated tasking scans, each taking SMLock per session. Waited for while the
+	// establishment side still runs, so every scan overlaps it; one left running past the test
+	// reads the sessions of whichever test runs next.
 	for range 200 {
 		sub.scanSessions(task, true, func(s *smfctx.SMContext) any {
 			sub.applyCC(s)
 			return nil
 		})
 	}
-	time.Sleep(100 * time.Millisecond)
+	sub.scans.Wait()
 	close(stop)
 	wg.Wait()
 

@@ -2648,6 +2648,30 @@ func awaitQueues(t *testing.T, r *triggerRegistry) {
 	}
 }
 
+// awaitReconciliation waits until the reconciliation of endpoint that a keepalive round started
+// has ended. It runs on a goroutine nothing else waits for, and walks the live sessions to
+// re-trigger them; left running past its test, it reads the sessions the next test builds.
+// It reports rather than stops, so it can run as a cleanup.
+func awaitReconciliation(t *testing.T, endpoint *upfEndpoint) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		endpoint.mu.Lock()
+		reconciling := endpoint.reconciling
+		endpoint.mu.Unlock()
+		if endpoint.isReconciled() && !reconciling {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Error("the reconciliation a keepalive round started had not ended after 5s")
+
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // TestAmbiguousActivationIsWithdrawnNotForgotten is the defect, and the
 // distinction it turns on is between a negative answer and no answer.
 //
@@ -3628,6 +3652,7 @@ func TestAPOIWhoseClaimsWereDiscardedIsReconciledAgain(t *testing.T) {
 	}
 
 	// The keepalive round is what notices and reconciles again.
+	t.Cleanup(func() { awaitReconciliation(t, endpoint) })
 	s.triggers.keepaliveRound()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -3737,6 +3762,9 @@ func TestALiveSessionIsRetriggeredAfterItsPOIIsReconciled(t *testing.T) {
 	if n := s.triggers.ForgetPOI(trigNodeA); n == 0 {
 		t.Fatal("ForgetPOI discarded nothing, so this test would prove nothing")
 	}
+	// Registered after the session, so the reconciliation's walk of the live sessions has ended
+	// before the session's cleanups take it away.
+	t.Cleanup(func() { awaitReconciliation(t, s.triggers.endpoints[trigNodeA]) })
 	s.triggers.keepaliveRound()
 
 	if !waitForMessages(poi, "DeactivateTaskRequest", 1) {

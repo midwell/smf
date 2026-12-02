@@ -107,6 +107,9 @@ func TestX1ServerRefusesTaskingItCannotAct(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := store.New()
+			sub := &subsystem{store: st}
+			// An accepted activation starts a scan of the session pool, which is waited for.
+			waitForScans(t, sub)
 			// The destination the fixture names is declared, because a task naming one
 			// this element cannot resolve is now refused — and what this test is about is
 			// whether the element can act on the *targets*.
@@ -116,7 +119,7 @@ func TestX1ServerRefusesTaskingItCannotAct(t *testing.T) {
 					DID: "7d1c2f60-8a4e-4a1e-9f3b-2c5d6e7f8091", DeliveryType: testDeliveryX2Only,
 					Address: testDestinationAddr,
 				}},
-			}, &subsystem{store: st})
+			}, sub)
 
 			resp, err := srv.Process([]byte(activateWithTargets(tc.targets)), admfCert(t, testADMFID))
 			if err != nil {
@@ -222,7 +225,10 @@ func TestX1ServerRefusesAnIRITaskWithNowhereToGo(t *testing.T) {
 		wantHeld bool
 	}{{"", false}, {"192.0.2.7:7777", true}} {
 		st := store.New()
-		srv := newX1Server(st, Config{NEID: testNEID, AdmfID: testADMFID}, &subsystem{store: st, mdf2: tc.mdf2})
+		sub := &subsystem{store: st, mdf2: tc.mdf2}
+		// An accepted activation starts a scan of the session pool, which is waited for.
+		waitForScans(t, sub)
+		srv := newX1Server(st, Config{NEID: testNEID, AdmfID: testADMFID}, sub)
 		resp, err := srv.Process([]byte(request), admfCert(t, testADMFID))
 		if err != nil {
 			t.Fatalf("Process: %v", err)
