@@ -3020,7 +3020,7 @@ func (r *triggerRegistry) sessionsWithTriggers(warrant types.XID) []string {
 func sessionsCovered(task types.InterceptTask, refs []string) map[string]bool {
 	covered := make(map[string]bool, len(refs))
 	for _, ref := range refs {
-		sc := smfctx.GetSMContext(ref)
+		sc := smfctx.GetSMContextInPool(ref)
 		if sc == nil {
 			// Released between the registry read and now. Not covered — and withdrawing
 			// the trigger of a session that has gone is what that session needs anyway.

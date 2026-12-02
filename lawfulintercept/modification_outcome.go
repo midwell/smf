@@ -168,7 +168,7 @@ func (s *subsystem) failedModificationsFor(warrant types.XID) []string {
 
 	var out []string
 	for k, failure := range failed {
-		sc := smfctx.GetSMContextBySEID(k.seid)
+		sc := smfctx.GetSMContextBySEIDInPool(k.seid)
 		if sc == nil {
 			s.modMu.Lock()
 			delete(s.modFailed, k)
@@ -346,7 +346,7 @@ var duringRetryWait func(lisequence.Request)
 // every FAR marked for update, and an LI pass over the session (an activation, a withdrawal, a
 // restore, an establishment answer) sends when one is owed (see farUpdateOwed).
 func (s *subsystem) leaveForTheNextPass(req lisequence.Request) {
-	sc := smfctx.GetSMContextBySEID(req.SEID)
+	sc := smfctx.GetSMContextBySEIDInPool(req.SEID)
 	if sc == nil {
 		return
 	}
@@ -370,7 +370,7 @@ func (s *subsystem) leaveForTheNextPass(req lisequence.Request) {
 // resend re-marks the forwarding FARs the refused send cleared and sends the modification
 // again, under the session lock.
 func (s *subsystem) resend(req lisequence.Request) {
-	sc := smfctx.GetSMContextBySEID(req.SEID)
+	sc := smfctx.GetSMContextBySEIDInPool(req.SEID)
 	if sc == nil {
 		// The session went while the answer was in flight. Nothing is left to duplicate,
 		// so the refused modification has nothing to apply to.
@@ -497,7 +497,7 @@ func (s *subsystem) retryGivenUp(now time.Time) {
 
 // resendGivenUp sends a given-up modification's FARs at its UPF once more, under the session lock.
 func (s *subsystem) resendGivenUp(req lisequence.Request) {
-	sc := smfctx.GetSMContextBySEID(req.SEID)
+	sc := smfctx.GetSMContextBySEIDInPool(req.SEID)
 	if sc == nil {
 		s.modMu.Lock()
 		delete(s.modFailed, keyOf(req))

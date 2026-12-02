@@ -1034,6 +1034,27 @@ func RemoveSMContextLocked(smContext *SMContext) {
 	}
 }
 
+// GetSMContextInPool returns the SM context ref names if this process holds it, and nil
+// otherwise. Unlike GetSMContext it never reads the datastore: a caller asking whether a session
+// it already knew of is still live wants this process's answer, and the datastore read blocks on
+// Mongo and, for a stored document, admits the session into the pool and announces it restored.
+func GetSMContextInPool(ref string) *SMContext {
+	if value, ok := smContextPool.Load(ref); ok {
+		return value.(*SMContext)
+	}
+
+	return nil
+}
+
+// GetSMContextBySEIDInPool is GetSMContextInPool by local SEID.
+func GetSMContextBySEIDInPool(seid uint64) *SMContext {
+	if value, ok := seidSMContextMap.Load(seid); ok {
+		return value.(*SMContext)
+	}
+
+	return nil
+}
+
 // *** add unit test ***//
 func GetSMContextBySEID(SEID uint64) (smContext *SMContext) {
 	if value, ok := seidSMContextMap.Load(SEID); ok {
