@@ -54,6 +54,44 @@ func noGoroutineIn(t *testing.T, names ...string) {
 	}
 }
 
+// destinationWatcherLoop is the destination watcher's loop, which Init starts with no stop
+// channel outside tests.
+const destinationWatcherLoop = "x1.(*DestinationWatcher).Watch"
+
+// goroutinesIn counts the goroutines running the named function (see runningIn).
+func goroutinesIn(name string) int {
+	buf := make([]byte, 1<<20)
+	n := 0
+	for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if runningIn(g, name) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// noMoreGoroutinesIn fails unless the goroutines running the named function are back to at
+// most before, waiting as noGoroutineIn does for one that has been told to stop.
+func noMoreGoroutinesIn(t *testing.T, name string, before int) {
+	t.Helper()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		n := goroutinesIn(name)
+		if n <= before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("%d goroutines running %s after an initialisation that failed, %d before it",
+				n, name, before)
+
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // runningIn reports whether any goroutine in a runtime.Stack dump has the named
 // function in one of its own frames.
 //
@@ -110,6 +148,10 @@ func TestAFailedInitWithdrawsNothingAndLeavesNothingRunning(t *testing.T) {
 	}
 	defer held.Close() //nolint:errcheck // test
 
+	// Counted rather than looked for: a watcher an earlier test's successful Init started runs
+	// for the life of the test binary, so only an increase is this initialisation's.
+	watchersBefore := goroutinesIn(destinationWatcherLoop)
+
 	err = Init(Config{
 		NEID:     testNEID,
 		X1Listen: held.Addr().String(),
@@ -137,6 +179,7 @@ func TestAFailedInitWithdrawsNothingAndLeavesNothingRunning(t *testing.T) {
 		"lawfulintercept.(*triggerRegistry).keepalive",
 		"lawfulintercept.(*subsystem).reconcileTriggers",
 	)
+	noMoreGoroutinesIn(t, destinationWatcherLoop, watchersBefore)
 
 	// Reconciliation begins by interrogating the POI, so no interrogation means it did
 	// not begin — and this is the assertion that bites here. **Recorded, because it is

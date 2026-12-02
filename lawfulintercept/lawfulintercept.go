@@ -560,11 +560,13 @@ func Init(cfg Config) error {
 	// probe answers a status request and takes counts so it *cannot* name a
 	// destination, and a destination-scoped report says which. Same fact, two
 	// questions.
+	//
+	// Built here, because the delivery pool's error hook above nudges it; started only once
+	// the X1 bind below has succeeded, with the other loops, because nothing stops it.
 	if reporter != nil {
 		watcher = x1.NewDestinationWatcher(func() []x1.DestinationHealth {
 			return sub.x2Health(pool.UnreachableAt)
 		}, reporter, destinationWatchInterval)
-		go watcher.Watch(destinationWatchStop)
 	}
 	// Assign the interface only when a reporter exists: a typed-nil would pass the
 	// nil check in reportTaskIssue and then panic on use.
@@ -635,6 +637,12 @@ func Init(cfg Config) error {
 	// blocks until the listener closes; the bind already succeeded above.
 	//nolint:errcheck // serve-until-close; a bind failure already surfaced above
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
+	// The destination watcher, from here rather than where it is built: an initialisation that
+	// returned above would otherwise leave it sampling a subsystem that never ran, for the life
+	// of the process, and a second one per retry. A nil stop channel outside tests.
+	if watcher != nil {
+		go watcher.Watch(destinationWatchStop)
+	}
 	// The X1 keepalive procedure (TS 103 221-1 clause 6.6.2): report the ADMF's silence,
 	// and deactivate tasking it can no longer withdraw. A nil stop channel: it runs for as
 	// long as this element can hold tasking.
