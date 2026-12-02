@@ -168,6 +168,11 @@ type subsystem struct {
 	// goroutine to fail the next test with a race against a session it has finished
 	// with. See waitForScans.
 	scans sync.WaitGroup
+	// faultWatch counts the task-fault watcher Init starts. Nothing in production waits on it:
+	// the watcher runs for the life of the process. Closing taskFaultStop does not end a sample
+	// already under way, and a sample reads the sessions a modification failure was recorded
+	// for, so a test that stops the watcher waits on this before taking those sessions away.
+	faultWatch sync.WaitGroup
 
 	store *store.Store
 	// senderFor returns the delivery client for one X2 destination address. It is a
@@ -641,7 +646,12 @@ func Init(cfg Config) error {
 	// 6.5.2.1): a content trigger a POI reports as not running is reported when it is
 	// seen, and retracted with an all-clear once the POI reports it running again.
 	if reporter != nil {
-		go x1srv.WatchTaskFaults(reporter, taskFaultInterval, taskFaultStop)
+		interval, stop := taskFaultInterval, taskFaultStop
+		sub.faultWatch.Add(1)
+		go func() {
+			defer sub.faultWatch.Done()
+			x1srv.WatchTaskFaults(reporter, interval, stop)
+		}()
 	}
 	active.Store(sub)
 	// **Only now.** Reconciliation withdraws every trigger a POI reports that this

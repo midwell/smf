@@ -3719,6 +3719,10 @@ func TestALiveSessionIsRetriggeredAfterItsPOIIsReconciled(t *testing.T) {
 	if !waitForMessages(poi, "ActivateTaskRequest", 1) {
 		t.Fatal("the session's trigger was never installed, so this test would prove nothing")
 	}
+	// The installation is let finish, as it has long before a liveness timeout. Forgotten while
+	// its activation is still unanswered, it finds its claim gone and withdraws the old XID itself;
+	// that withdrawal is not reconciliation's, and can land after the new trigger's activation.
+	awaitQueues(t, s.triggers)
 
 	var mine []string
 	s.triggers.mu.Lock()
@@ -3744,10 +3748,7 @@ func TestALiveSessionIsRetriggeredAfterItsPOIIsReconciled(t *testing.T) {
 			"has stopped with nothing reported")
 	}
 
-	// After the withdrawal, or the withdrawal took the new trigger with it. What matters is the
-	// new trigger's XID: the first installation's own goroutine may still be finishing when the
-	// POI is forgotten, find its claim gone and withdraw the old XID a second time, after the new
-	// one is in place. That duplicate names a task the POI no longer holds and is harmless.
+	// After the withdrawal, or the withdrawal took the new trigger with it.
 	sent := poi.sent()
 	reinstalled, at, firstDeactivate := "", -1, -1
 	for i, body := range sent {

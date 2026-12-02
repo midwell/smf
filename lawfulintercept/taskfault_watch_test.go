@@ -22,10 +22,7 @@ func TestInitStartsTheTaskFaultWatcher(t *testing.T) {
 	restoreInterval, restoreStop := taskFaultInterval, taskFaultStop
 	stop := make(chan struct{})
 	taskFaultInterval, taskFaultStop = 50*time.Millisecond, stop
-	t.Cleanup(func() {
-		close(stop)
-		taskFaultInterval, taskFaultStop = restoreInterval, restoreStop
-	})
+	t.Cleanup(func() { taskFaultInterval, taskFaultStop = restoreInterval, restoreStop })
 
 	cert, key, ca := liPKI(t)
 	admf := newADMFStub(t)
@@ -44,6 +41,14 @@ func TestInitStartsTheTaskFaultWatcher(t *testing.T) {
 	sub := active.Load()
 
 	sc := duplicatingSession(t)
+	// The watcher is stopped, and its last sample waited for, before the session's cleanups
+	// run, so registered after them. A sample reads the session the failure below is recorded
+	// for: run after they have taken it out of the pool, it misses there and reads the SMF
+	// configuration they have set to nil.
+	t.Cleanup(func() {
+		close(stop)
+		sub.faultWatch.Wait()
+	})
 	warrant := types.InterceptTask{
 		XID:      testXIDCovering,
 		Products: []types.ProductType{types.ProductCC},
