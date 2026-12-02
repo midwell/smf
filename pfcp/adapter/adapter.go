@@ -687,6 +687,9 @@ func SetUpfInactive(nodeID context.NodeID) {
 		return
 	}
 
+	// Once per loss, as in the native handler's twin: only the first establishment answered
+	// this way is the loss.
+	lost := upf.UPFStatus == context.AssociatedSetUpSuccess
 	upf.UPFStatus = context.NotAssociated
 	upf.NHeartBeat = 0 // reset Heartbeat attempt to 0
 
@@ -695,5 +698,7 @@ func SetUpfInactive(nodeID context.NodeID) {
 	// the planning path skip every triple as already claimed, and they keep this element
 	// telling a POI it may not be reaching that its triggering function is present, which is
 	// what disables that POI's own fail-safe.
-	notifyPOIRestarted(upf.NodeID)
+	if lost {
+		notifyPOIRestarted(upf.NodeID)
+	}
 }

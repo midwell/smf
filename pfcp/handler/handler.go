@@ -188,6 +188,11 @@ func SetUpfInactive(nodeID smf_context.NodeID, msgTypeName string) {
 
 	upf.UpfLock.Lock()
 	defer upf.UpfLock.Unlock()
+	// Every establishment in flight when the association went is answered this way, and only
+	// the first answer is the loss. A UPF not associated already was declared so by a path that
+	// has already told Lawful Interception, or will before any session is restored there: the
+	// heartbeat loss, this function, or a detected restart (smf_context.OnRestart).
+	lost := upf.UPFStatus == smf_context.AssociatedSetUpSuccess
 	upf.UPFStatus = smf_context.NotAssociated
 	upf.NHeartBeat = 0 // reset Heartbeat attempt to 0
 
@@ -201,7 +206,12 @@ func SetUpfInactive(nodeID smf_context.NodeID, msgTypeName string) {
 	// UPF reporting no established association would be discovered only by the next probe
 	// cycle. Only one of the two runs in a deployment, so a remedy present in one of them alone
 	// would depend on enableUPFAdapter.
-	POIRestarted(upf.NodeID)
+	//
+	// Once per loss, as the heartbeat path tells it: each telling discards what the keepalive
+	// round has re-installed at the POI since, and starts its reconciliation over.
+	if lost {
+		POIRestarted(upf.NodeID)
+	}
 }
 
 func HandlePfcpPfdManagementRequest(msg *udp.Message) {
