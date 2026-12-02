@@ -594,6 +594,33 @@ func TestALoneStoredSessionIsRestored(t *testing.T) {
 	}
 }
 
+// Lawful Interception asks the pool, by local SEID, whether a session it knew of is still live. A
+// session restored from the datastore is in the pool but was never entered in the SEID index, and is
+// live all the same: answering that it is gone would have LI drop a modification it still owes.
+func TestTheInPoolSEIDLookupFindsARestoredSession(t *testing.T) {
+	db := withStore(t)
+	const seid = uint64(9506)
+	a := stored(t, db, "imsi-208930018809007", storedOpts{seid: seid})
+	t.Cleanup(func() { context.RemoveSMContext(a.Ref) })
+
+	restored := context.GetSMContext(a.Ref)
+	if restored == nil {
+		t.Fatalf("precondition: the stored session was not restored")
+	}
+	if context.SEIDHeldBy(seid) != nil {
+		t.Fatalf("precondition: the restore entered the session in the SEID index, so this test " +
+			"no longer covers a session found only through the pool")
+	}
+
+	if got := context.GetSMContextBySEIDInPool(seid); got != restored {
+		t.Errorf("the in-pool SEID lookup did not find a session restored from the datastore: got %p, want %p",
+			got, restored)
+	}
+	if got := context.GetSMContextBySEIDInPool(seid + 1); got != nil {
+		t.Errorf("the in-pool SEID lookup found a session for a SEID nothing holds")
+	}
+}
+
 // peers stands up the peers a release informs, recording what each was asked.
 type peers struct {
 	srv          *httptest.Server

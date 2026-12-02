@@ -1034,7 +1034,7 @@ func RemoveSMContextLocked(smContext *SMContext) {
 	}
 }
 
-// GetSMContextInPool returns the SM context ref names if this process holds it, and nil
+// GetSMContextInPool returns the SM context named ref if this process holds it, and nil
 // otherwise. Unlike GetSMContext it never reads the datastore: a caller asking whether a session
 // it already knew of is still live wants this process's answer, and the datastore read blocks on
 // Mongo and, for a stored document, admits the session into the pool and announces it restored.
@@ -1047,12 +1047,31 @@ func GetSMContextInPool(ref string) *SMContext {
 }
 
 // GetSMContextBySEIDInPool is GetSMContextInPool by local SEID.
+//
+// A session restored from the datastore is in the pool but was never entered in the SEID index,
+// which only AllocateLocalSEIDForDataPath writes, so a miss there is answered by a walk of the pool.
+// Without it, every restored session would read as gone to Lawful Interception's retry,
+// give-up and task-fault paths, which would drop a modification still owed to it. A miss is rare: a
+// restored session, or one that has ended. The walk reads each context's own SEID index under its
+// own lock, and takes no SMLock.
 func GetSMContextBySEIDInPool(seid uint64) *SMContext {
 	if value, ok := seidSMContextMap.Load(seid); ok {
 		return value.(*SMContext)
 	}
 
-	return nil
+	var found *SMContext
+	smContextPool.Range(func(_, value any) bool {
+		smContext := value.(*SMContext)
+		if _, ok := smContext.GetPFCPContextKeyByLocalSEID(seid); ok {
+			found = smContext
+
+			return false
+		}
+
+		return true
+	})
+
+	return found
 }
 
 // *** add unit test ***//
