@@ -221,8 +221,9 @@ func TestARetryForASessionBeingReleasedIsDropped(t *testing.T) {
 	}
 }
 
-// A give-up's marking that runs after a modification applied, or after a warrant change re-derived
-// the session, marks nothing: there is nothing owed.
+// A give-up's marking that runs after a modification applied marks nothing: there is nothing owed.
+// (One that runs after a warrant change finds nothing to mark either, but because the warrant
+// change marked and sent the FARs itself; see TestAWarrantChangeAheadOfAGiveUpsMarkingSendsTheFARs.)
 func TestALateGiveUpMarksNothingThatApplied(t *testing.T) {
 	sub, _, _ := outcomeFixture(t)
 	countingModifier(t)
@@ -238,6 +239,38 @@ func TestALateGiveUpMarksNothingThatApplied(t *testing.T) {
 	sc.SMLock.Unlock()
 	if owed {
 		t.Error("a give-up marked FARs owed after a modification for them applied")
+	}
+}
+
+// A warrant change that reaches a session between a give-up and the give-up's marking, which runs
+// on its own goroutine, sends the FARs the give-up left. The warrant change forgets the given-up
+// state, so the marking that runs after it does nothing; and it finds the session's duplication
+// unchanged, so unless the FARs are marked owed before the state goes, nothing sends them and the
+// duplication the UPF never applied is owed by nobody. The interleaving is the test's: the give-up's
+// synchronous half, the warrant change, then the marking.
+func TestAWarrantChangeAheadOfAGiveUpsMarkingSendsTheFARs(t *testing.T) {
+	sub, _, _ := outcomeFixture(t)
+	sent := countingModifier(t)
+	sc := duplicatingSession(t)
+	req := reqOf(sc, true)
+
+	sub.noteModificationFailed(req, notAppliedDetail(req))
+
+	task := ccTaskFor("262019876543210")
+	if !sub.store.Activate(task) {
+		t.Fatal("activating the warrant")
+	}
+	sub.reportStartOfInterception(task, nil)
+	sub.scans.Wait()
+
+	sub.leaveForTheNextPass(req)
+
+	sc.SMLock.Lock()
+	owed := farUpdateOwed(sc)
+	sc.SMLock.Unlock()
+	if n := sent.Load(); n != 1 && !owed {
+		t.Errorf("the warrant change sent %d modifications and left nothing owed: the duplication "+
+			"the given-up modification did not apply is sent by nobody", n)
 	}
 }
 

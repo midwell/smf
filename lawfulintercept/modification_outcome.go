@@ -124,6 +124,12 @@ func (s *subsystem) noteModificationFailed(req lisequence.Request, detail string
 // the session change, which re-derives its duplication: a modification sent from there is a new
 // one, retried in full, and a fault recorded under the earlier tasking (its direction, its text)
 // is not inherited by the later. Caller holds sc.SMLock.
+//
+// **A given-up modification's FARs are marked owed here, at its UPF, before its record goes.**
+// The give-up marks them on a goroutine (leaveForTheNextPass), which does nothing once the record
+// is gone. A pass that runs first, and finds the session's duplication unchanged, would otherwise
+// send nothing: the FARs the refused send cleared are not marked, so farUpdateOwed is false, and
+// the duplication the UPF never applied is owed by nobody.
 func (s *subsystem) forgetModificationState(sc *smfctx.SMContext) {
 	s.modMu.Lock()
 	defer s.modMu.Unlock()
@@ -135,6 +141,13 @@ func (s *subsystem) forgetModificationState(sc *smfctx.SMContext) {
 		for k := range s.modFailed {
 			if k.seid == pfcp.LocalSEID {
 				delete(s.modFailed, k)
+				if sc.Tunnel != nil {
+					forEachForwardingFARAt(sc, k.nodeID, func(far *smfctx.FAR) {
+						if far.State == smfctx.RULE_CREATE {
+							far.State = smfctx.RULE_UPDATE
+						}
+					})
+				}
 			}
 		}
 		for k := range s.modAttempts {
