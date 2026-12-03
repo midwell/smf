@@ -2370,8 +2370,9 @@ func (r *triggerRegistry) plan(
 		// re-establishes it, and the answer, acknowledged by the current incarnation, brings it
 		// back here. Claimed now, the trigger would detect on nothing, and the claim would make
 		// that answer skip the trigger it should install. One acknowledged by a later incarnation
-		// than the recorded one is current: a restart whose node could not be matched is recorded
-		// only once it can be, and the node may answer new sessions meanwhile.
+		// than the recorded one is current: a restart whose node could not be matched while a claim
+		// stood where it could be is recorded only once it can be matched, and the node may answer
+		// new sessions meanwhile.
 		if at, restarted := r.restartedAt[nodeKey]; restarted && u.acknowledgedAt.Unix() < at.Unix() {
 			continue
 		}
@@ -2553,10 +2554,12 @@ func (r *triggerRegistry) takeForWarrantSessions(warrant types.XID, drop map[str
 // re-install one element's tasking at another's, which is the defect matchEndpoint's own
 // documentation exists to prevent.
 //
-// It also says which of three things is true, because a node that matched nothing is two
+// It also says which of four things is true, because a node that matched nothing is three
 // different cases. Either this element can rule the node out — it is not a configured point of
 // interception, and there was nothing to discard — or it cannot tell, because the address
-// either side would be compared by is not known yet. Only the second may hold anything back.
+// either side would be compared by is not known yet. When it cannot tell, it matters only
+// whether a claim stands at a point of interception the node could be: with none there is
+// nothing stale to discard either, and only a node where one does stand may hold anything back.
 //
 // A non-zero recovery is recorded for the matched POI before its claims are dropped, so a plan
 // that runs after the drop claims nothing for a session the previous incarnation acknowledged,

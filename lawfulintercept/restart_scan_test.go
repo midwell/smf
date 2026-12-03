@@ -379,8 +379,9 @@ func TestADiscardedTriggersHealthGoesWithIt(t *testing.T) {
 
 // A session a newer incarnation acknowledged before this element recorded that incarnation's
 // restart is current, not stale. That happens when the newer restart's node could not be matched
-// at first: the gate records nothing then, the node re-associates, and its new sessions are
-// answered before the withheld retry settles the restart. Such a session is triggered.
+// at first while a claim stood where it could be: the gate withholds it and records nothing then,
+// the node re-associates, and its new sessions are answered before the withheld retry settles the
+// restart. Such a session is triggered.
 func TestASessionANewerIncarnationAcknowledgedIsTriggered(t *testing.T) {
 	poi := newFakePOI(t)
 	sub := triggerSubsystem(t, poi)

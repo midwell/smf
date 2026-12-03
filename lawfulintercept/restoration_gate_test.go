@@ -344,6 +344,41 @@ func TestARestartWhereNoClaimCouldBeStaleIsRestoredAtOnce(t *testing.T) {
 	}
 }
 
+// TestANodeWhoseAddressIsUnknownWithNothingClaimedIsNotHeldBack: a node whose own address is unknown
+// could be any configured point of interception, but with no claim at any of them there is still
+// nothing stale to discard.
+func TestANodeWhoseAddressIsUnknownWithNothingClaimedIsNotHeldBack(t *testing.T) {
+	s := gateSubsystem(t, namedUPF)
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, recoveryAt(0)); match != restartNothingClaimed {
+		t.Errorf("a node with no known address and no claim anywhere was classified %d, want restartNothingClaimed", match)
+	}
+}
+
+// TestAWithheldRestartWhoseClaimIsWithdrawnIsRestored: the retry asks the same question again, so
+// a restoration withheld for a claim that has since been withdrawn — its warrant deactivated, say —
+// goes ahead on the next round although the name still has not resolved, rather than ending in a
+// release.
+func TestAWithheldRestartWhoseClaimIsWithdrawnIsRestored(t *testing.T) {
+	s := gateSubsystem(t, namedUPF)
+	claim(s, namedUPF)
+	h := newHooks(s, namedUPF)
+
+	recovery := recoveryAt(0)
+	h.gate()(upfNode(trigNodeA), recovery)
+	h.quiet(t, "the restoration while a claim stands where the node could be")
+
+	s.triggers.takeForSession("session-ref-1")
+	refreshRound(t, s, map[string]string{})
+	h.await(t, "the restoration once nothing was claimed where the node could be")
+
+	restored, _, released := h.snapshot()
+	if len(restored) != 1 || !restored[0].Equal(recovery) || len(released) != 0 {
+		t.Errorf("restored %v, released %v; want one restoration, for %v", restored, released, recovery)
+	}
+}
+
 // TestARestartRestoredWithNothingClaimedStillGuardsItsStaleSessions: a restart restored that way is
 // recorded by the node, since there is no endpoint to record it under. If the name that had not
 // resolved then resolves to the node, a session the previous incarnation acknowledged, which the
