@@ -317,6 +317,10 @@ type triggerRegistry struct {
 	// point of interception, keyed by its configured NodeID. plan claims nothing for a session
 	// that node acknowledged before it: see plan.
 	restartedAt map[string]time.Time
+	// restartedNodes is the same for a node whose restart could not be matched to a configured
+	// point of interception and was restored because no claim stood where it could be one, keyed
+	// by withheldKey: plan claims nothing for a session that node acknowledged before it either.
+	restartedNodes map[string]time.Time
 	// discarded holds, by pendingKey, the claims ForgetPOI dropped at a POI whose account has
 	// not been taken since: every one, since a key re-claimed and dropped again names a second
 	// trigger. The POI may still hold them, so a withdrawal of their warrant or session
@@ -1788,7 +1792,12 @@ func (s *subsystem) installTriggers(planned []plannedTrigger) {
 			//
 			// A stated refusal is a negative answer: the POI received the request,
 			// understood it, and declined. Nothing is installed, so the claim is
-			// dropped and a later establishment or modification retries.
+			// dropped, and the trigger is installed again by the next thing that plans
+			// it: a change to the warrant, a reconciliation of the POI, the session's
+			// re-establishment, or its restoration after this element restarts. A
+			// modification of the session does not, although TS
+			// 33.128 clause 6.2.3.3.1 has the CC-TF activate again when the session
+			// changes after an unsuccessful activation.
 			//
 			// Anything else — a timeout, a lost response, an answer this element
 			// cannot bind to its request — is not an answer. The POI may well hold
@@ -2366,6 +2375,10 @@ func (r *triggerRegistry) plan(
 		if at, restarted := r.restartedAt[nodeKey]; restarted && u.acknowledgedAt.Unix() < at.Unix() {
 			continue
 		}
+		// The same, for a restart recorded by the node because it matched no endpoint then.
+		if at, restarted := r.restartedNodes[withheldKey(u.node)]; restarted && u.acknowledgedAt.Unix() < at.Unix() {
+			continue
+		}
 
 		for _, t := range tasks {
 			// Where this warrant's content goes. Resolved per task rather than per
@@ -2556,6 +2569,7 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 	r.mu.Lock()
 	key, _, ok := r.matchEndpoint(session)
 	ruledOut := !ok && r.canRuleOut(session)
+	unclaimed := !ok && !ruledOut && !r.claimedWhereItCouldBe(session)
 	if ok && !recovery.IsZero() {
 		if r.restartedAt == nil {
 			r.restartedAt = make(map[string]time.Time)
@@ -2565,6 +2579,17 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 			r.restartedAt[key] = recovery
 		}
 	}
+	if unclaimed && !recovery.IsZero() {
+		// Recorded by the node, since no endpoint is known: a name that resolves to it later must
+		// not let plan claim a trigger on a session the previous incarnation acknowledged.
+		if r.restartedNodes == nil {
+			r.restartedNodes = make(map[string]time.Time)
+		}
+		node := withheldKey(session.node)
+		if at, held := r.restartedNodes[node]; !held || recovery.After(at) {
+			r.restartedNodes[node] = recovery
+		}
+	}
 	r.mu.Unlock()
 
 	switch {
@@ -2572,9 +2597,28 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 		return r.ForgetPOI(key), restartAtPOI
 	case ruledOut:
 		return 0, restartNotAtPOI
+	case unclaimed:
+		return 0, restartNothingClaimed
 	default:
 		return 0, restartUndecidable
 	}
+}
+
+// claimedWhereItCouldBe reports whether a claim stands at a configured point of interception that
+// a node matchEndpoint did not match and canRuleOut could not rule out might still be: any of them
+// when the node's own address is unknown, and otherwise one whose name has not resolved. With no
+// such claim a restart of the node leaves nothing stale to discard, whichever endpoint it is, so
+// its restoration need not wait to find out. The caller holds r.mu.
+func (r *triggerRegistry) claimedWhereItCouldBe(session upfSession) bool {
+	addressKnown := knownAddress(session.addr)
+	for key := range r.installed {
+		_, _, nodeID, ok := parseTriggerKey(key)
+		if !ok || !addressKnown || r.resolved[nodeID] == "" {
+			return true
+		}
+	}
+
+	return false
 }
 
 // knownAddress reports whether addr is an address a node can be compared by: what ResolveNodeIdToIp

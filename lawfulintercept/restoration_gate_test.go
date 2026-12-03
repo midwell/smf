@@ -299,16 +299,76 @@ func TestAnUndecidableRestartThatStaysSoIsReleased(t *testing.T) {
 // identity is settled whatever else is unresolved.
 func TestAnotherNodeIsNotHeldBackByAnUndecidableOne(t *testing.T) {
 	s := gateSubsystem(t, namedUPF, trigNodeB)
+	claim(s, namedUPF)
 	claim(s, trigNodeB)
 	h := newHooks(s, trigNodeB)
 
-	h.gate()(upfNode(trigNodeA), recoveryAt(0)) // undecidable: namedUPF has not resolved
+	h.gate()(upfNode(trigNodeA), recoveryAt(0)) // undecidable: namedUPF has not resolved and holds a claim
 	h.gate()(upfNode(trigNodeB), recoveryAt(0))
 	h.await(t, "the restoration of the node that could be settled")
 
 	restored, claims, _ := h.snapshot()
 	if len(restored) != 1 || claims[0] != 0 {
 		t.Errorf("restorations %d with claims %v standing, want one with none", len(restored), claims)
+	}
+}
+
+// TestARestartWhereNoClaimCouldBeStaleIsRestoredAtOnce: withholding exists to discard claims
+// before the restoration, so a node that cannot be matched or ruled out is withheld only while a
+// claim stands where it could be. Here the one unresolved name holds none — a UPF in upfTriggers
+// that is not deployed yet, say — so a restart of any other node has nothing stale to wait for.
+// Withheld, its sessions would be released after the last round, whether or not any warrant is
+// held: a failure of LI reaching every subscriber on a node that intercepts nothing, which TS
+// 33.128 clause 5.2.1 forbids.
+func TestARestartWhereNoClaimCouldBeStaleIsRestoredAtOnce(t *testing.T) {
+	s := gateSubsystem(t, namedUPF, trigNodeB)
+	claim(s, trigNodeB) // at an endpoint whose address is known and is not the node's
+	h := newHooks(s, trigNodeB)
+
+	recovery := recoveryAt(0)
+	h.gate()(upfNode(trigNodeA), recovery)
+	h.await(t, "the restoration of a node with no claim standing where it could be")
+
+	restored, _, released := h.snapshot()
+	if len(restored) != 1 || !restored[0].Equal(recovery) || len(released) != 0 {
+		t.Errorf("restored %v, released %v; want one restoration, for %v", restored, released, recovery)
+	}
+	if n := claimsAt(s, trigNodeB); n != 1 {
+		t.Errorf("the restart discarded the claims at %s, which it is not (%d left)", trigNodeB, n)
+	}
+	s.triggers.withheldMu.Lock()
+	held := len(s.triggers.withheld)
+	s.triggers.withheldMu.Unlock()
+	if held != 0 {
+		t.Errorf("the restoration went ahead and was also withheld")
+	}
+}
+
+// TestARestartRestoredWithNothingClaimedStillGuardsItsStaleSessions: a restart restored that way is
+// recorded by the node, since there is no endpoint to record it under. If the name that had not
+// resolved then resolves to the node, a session the previous incarnation acknowledged, which the
+// restoration has not re-established yet, must not be claimed: its trigger would detect on a SEID
+// the node no longer holds, and the claim would make the re-establishment skip the trigger it
+// should install.
+func TestARestartRestoredWithNothingClaimedStillGuardsItsStaleSessions(t *testing.T) {
+	s := gateSubsystem(t, namedUPF)
+	recovery := recoveryAt(0)
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recovery); match != restartNothingClaimed {
+		t.Fatalf("a restart with no claim where the node could be was classified %d, want restartNothingClaimed", match)
+	}
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	tasks := func() []types.InterceptTask { return []types.InterceptTask{warrant} }
+	session := upfSession{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}
+
+	session.acknowledgedAt = recovery.Add(-time.Hour)
+	if planned, _, _ := s.triggers.plan("session-ref-1", tasks, []upfSession{session}, 7); len(planned) != 0 {
+		t.Errorf("a session the previous incarnation acknowledged was claimed: %d trigger(s)", len(planned))
+	}
+	session.acknowledgedAt = recovery
+	if planned, _, _ := s.triggers.plan("session-ref-1", tasks, []upfSession{session}, 7); len(planned) != 1 {
+		t.Errorf("the session re-established by the restarted incarnation planned %d trigger(s), want 1", len(planned))
 	}
 }
 
@@ -405,6 +465,7 @@ func TestARestartSettledWhileAnEarlierOneIsWithheldReplacesIt(t *testing.T) {
 // restart's claims still standing.
 func TestWithholdingStopsTheRestorationOfAnEarlierRestart(t *testing.T) {
 	s := gateSubsystem(t, namedUPF)
+	claim(s, namedUPF)
 	h := newHooks(s, namedUPF)
 
 	// A node known by a name that resolved to trigNodeA when it was last seen, and resolves to
@@ -479,6 +540,7 @@ func TestAReleaseUsesTheAddressTheNodeLastHad(t *testing.T) {
 	t.Cleanup(func() { maxUndecidableRounds = previous })
 
 	s := gateSubsystem(t, namedUPF)
+	claim(s, namedUPF)
 	h := newHooks(s, namedUPF)
 	s.triggers.noteAddress(upfNode(trigNodeA), trigNodeA)
 
@@ -506,6 +568,8 @@ func TestARestartAlreadySettledIsNotWithheldWhenSeenAgain(t *testing.T) {
 	recovery := recoveryAt(0)
 	gate(upfNode(trigNodeA), recovery)
 	h.await(t, "the restoration")
+	// The restored sessions are tasked again, so a claim stands where the node could be.
+	claim(s, namedUPF)
 
 	s.triggers.mu.Lock()
 	delete(s.triggers.resolved, namedUPF)
@@ -527,6 +591,8 @@ func TestARestartAlreadySettledIsNotWithheldWhenSeenAgain(t *testing.T) {
 func TestANodeWhoseAddressIsUnknownCannotBeRuledOut(t *testing.T) {
 	s := gateSubsystem(t, namedUPF)
 	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+	// At an endpoint whose name has resolved: with the node's address unknown, it could be any.
+	claim(s, namedUPF)
 
 	_, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, time.Time{})
 	if match != restartUndecidable {
@@ -546,6 +612,7 @@ func TestAReleaseThatFindsNothingIsNotReportedAsOne(t *testing.T) {
 	t.Cleanup(func() { maxUndecidableRounds = previous })
 
 	s := gateSubsystem(t, namedUPF)
+	claim(s, namedUPF)
 	h := newHooks(s, namedUPF)
 	h.cannotRelease = true
 

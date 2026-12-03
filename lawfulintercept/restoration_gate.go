@@ -26,6 +26,9 @@ const (
 	restartAtPOI restartMatch = iota
 	// restartNotAtPOI: the node is not one, so there was nothing to discard.
 	restartNotAtPOI
+	// restartNothingClaimed: this element cannot tell whether the node is one, but no claim stands
+	// at any point of interception it could be, so there was nothing to discard either.
+	restartNothingClaimed
 	// restartUndecidable: this element cannot tell whether the node is one.
 	restartUndecidable
 )
@@ -60,7 +63,11 @@ type RestartHooks struct {
 // the discard out.
 //
 // A node that is not a point of interception, and an element whose interception is not running,
-// restore exactly as without this. A node that cannot be matched or ruled out is not restored
+// restore exactly as without this. So does a node that cannot be matched or ruled out while no
+// claim stands at any point of interception it could be: there is nothing stale to discard, and
+// withholding it would end the sessions of every subscriber on a node that may intercept nothing
+// (TS 33.128 clause 5.2.1: a failure of LI shall not impact the target's or other users'
+// services). A node that cannot be matched or ruled out where a claim does stand is not restored
 // while that lasts: the restoration is withheld, any restoration still running for an earlier
 // restart of that node is stopped, and settling is retried after each name refresh for
 // maxUndecidableRounds. Then the node's sessions are released instead, so the subscriber
