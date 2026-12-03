@@ -43,13 +43,27 @@ func modRsp(seid uint64, seq uint32) *udp.Message {
 func TestLIModificationResponseNoSMContextIsDiscarded(t *testing.T) {
 	nilCtxTestConfig()
 
+	// A sequence number no test marks: one another test left as an LI tombstone would
+	// take the response out through the interception block, and the guard would go
+	// unexercised.
+	const seq uint32 = 0xC0FFEE
+	if _, held, _ := lisequence.Take(seq); held {
+		t.Fatalf("sequence %#x is held as an LI modification, so the nil guard would not be reached", seq)
+	}
+
+	orig := handler.LIModificationAnswered
+	handler.LIModificationAnswered = func(lisequence.Request, uint8, bool) {
+		t.Error("a response to the session's own modification was handed to LI")
+	}
+	defer func() { handler.LIModificationAnswered = orig }()
+
 	defer func() {
 		if r := recover(); r != nil {
 			t.Fatalf("handler panicked on a response for a released session: %v", r)
 		}
 	}()
 
-	handler.HandlePfcpSessionModificationResponse(modRsp(0xDEADBEEF, 4242))
+	handler.HandlePfcpSessionModificationResponse(modRsp(0xDEADBEEF, seq))
 }
 
 // countingDB is a datastore that holds nothing and counts the reads made of it.
