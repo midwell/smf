@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package producer
+package lawfulintercept_test
 
 import (
 	"go/ast"
@@ -11,9 +11,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// n1n2DataHandler is the file of the N1 and N2 update handlers, named by the placement guards.
-const n1n2DataHandler = "n1n2_data_handler.go"
 
 // TestEveryTeardownPathReportsAndUntasks pins the call sites, which is what the existing coverage
 // cannot do.
@@ -76,7 +73,7 @@ func TestEveryTeardownPathReportsAndUntasks(t *testing.T) {
 		t.Run(tt.fn, func(t *testing.T) {
 			fset := token.NewFileSet()
 
-			parsed, err := parser.ParseFile(fset, tt.file, nil, parser.ParseComments)
+			parsed, err := parser.ParseFile(fset, "../producer/"+tt.file, nil, parser.ParseComments)
 			if err != nil {
 				t.Fatalf("parsing %s: %v", tt.file, err)
 			}
@@ -127,7 +124,7 @@ func TestEveryTeardownPathReportsAndUntasks(t *testing.T) {
 func TestEveryEstablishmentRejectIsReported(t *testing.T) {
 	fset := token.NewFileSet()
 
-	entries, err := os.ReadDir(".")
+	entries, err := os.ReadDir("../producer")
 	if err != nil {
 		t.Fatalf("reading the producer package: %v", err)
 	}
@@ -137,7 +134,7 @@ func TestEveryEstablishmentRejectIsReported(t *testing.T) {
 			continue
 		}
 
-		file, parseErr := parser.ParseFile(fset, entry.Name(), nil, 0)
+		file, parseErr := parser.ParseFile(fset, "../producer/"+entry.Name(), nil, 0)
 		if parseErr != nil {
 			t.Fatalf("parsing %s: %v", entry.Name(), parseErr)
 		}
