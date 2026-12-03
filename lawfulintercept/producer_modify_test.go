@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package producer
+package lawfulintercept_test
 
 import (
 	"net"
@@ -12,6 +12,7 @@ import (
 	smf_context "github.com/omec-project/smf/context"
 	"github.com/omec-project/smf/factory"
 	"github.com/omec-project/smf/pfcp/udp"
+	"github.com/omec-project/smf/producer"
 	"github.com/wmnsk/go-pfcp/message"
 )
 
@@ -127,7 +128,7 @@ func TestModifySessionForLIReadsTheUPFPortUnderItsLock(t *testing.T) {
 		// The send marks the FAR applied, so it is marked changed again for the next call to
 		// group it and read the port.
 		far.State = smf_context.RULE_UPDATE
-		if err := ModifySessionForLI(sc); err != nil {
+		if err := producer.ModifySessionForLI(sc); err != nil {
 			t.Errorf("ModifySessionForLI: %v", err)
 		}
 		sc.SMLock.Unlock()

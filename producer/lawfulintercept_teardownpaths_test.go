@@ -12,6 +12,9 @@ import (
 	"testing"
 )
 
+// n1n2DataHandler is the file of the N1 and N2 update handlers, named by the placement guards.
+const n1n2DataHandler = "n1n2_data_handler.go"
+
 // TestEveryTeardownPathReportsAndUntasks pins the call sites, which is what the existing coverage
 // cannot do.
 //
