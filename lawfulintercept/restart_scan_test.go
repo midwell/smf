@@ -340,8 +340,8 @@ func TestTheNewestRestartIsKept(t *testing.T) {
 	newer := time.Unix(1_700_003_600, 0)
 	session := upfSession{node: upfNode(trigNodeA), addr: trigNodeA}
 
-	s.triggers.forgetRestartedPOI(session, newer)
-	s.triggers.forgetRestartedPOI(session, newer.Add(-time.Hour))
+	s.triggers.forgetRestartedPOI(session, newer, s.triggers.roundsStarted())
+	s.triggers.forgetRestartedPOI(session, newer.Add(-time.Hour), s.triggers.roundsStarted())
 
 	s.triggers.mu.Lock()
 	at := s.triggers.restartedAt[trigNodeA]
@@ -389,7 +389,7 @@ func TestASessionANewerIncarnationAcknowledgedIsTriggered(t *testing.T) {
 	t.Cleanup(func() { active.Store(nil) })
 
 	recorded := time.Unix(1_700_000_000, 0)
-	sub.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recorded)
+	sub.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recorded, sub.triggers.roundsStarted())
 
 	if !sub.store.Activate(types.InterceptTask{
 		XID:      testXIDPrimary,

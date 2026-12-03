@@ -126,7 +126,7 @@ func TestARestartAtAnUnconfiguredNodeDiscardsNothing(t *testing.T) {
 	held := len(s.triggers.installed)
 	n, match := s.triggers.forgetRestartedPOI(upfSession{
 		node: upfNode(trigNodeElsewhere), addr: trigNodeElsewhere,
-	}, time.Time{})
+	}, time.Time{}, s.triggers.roundsStarted())
 	if n != 0 {
 		t.Errorf("a restart at a node this element does not task discarded %d claims", n)
 	}

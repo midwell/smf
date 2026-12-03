@@ -67,12 +67,14 @@ type RestartHooks struct {
 // claim stands at any point of interception it could be: there is nothing stale to discard, and
 // withholding it would end the sessions of every subscriber on a node that may intercept nothing
 // (TS 33.128 clause 5.2.1: a failure of LI shall not impact the target's or other users'
-// services). A node that cannot be matched or ruled out where a claim does stand is not restored
-// while that lasts: the restoration is withheld, any restoration still running for an earlier
-// restart of that node is stopped, and settling is retried after each name refresh for
-// maxUndecidableRounds. Then the node's sessions are released instead, so the subscriber
-// re-establishes rather than holding a session that carries nothing. Restoring it would let
-// traffic flow at a point of interception that may still be recorded as tasked.
+// services). A claim at a point of interception configured by name counts as one the node could be
+// until a lookup started after the restart was seen has confirmed the name's address, since the
+// node may have restarted at a new one. A node that cannot be matched or ruled out where a claim
+// does stand is not restored while that lasts: the restoration is withheld, any restoration still
+// running for an earlier restart of that node is stopped, and settling is retried after each name
+// refresh for maxUndecidableRounds. Then the node's sessions are released instead, so the
+// subscriber re-establishes rather than holding a session that carries nothing. Restoring it would
+// let traffic flow at a point of interception that may still be recorded as tasked.
 //
 // The returned hook runs on the caller's goroutine, which holds UpfLock. It resolves the node's
 // address, which every call site did under that lock before, and then waits for the node's
@@ -88,13 +90,16 @@ func GateRestoration(hooks RestartHooks) func(smfctx.NodeID, time.Time) {
 			return
 		}
 		r := sub.triggers
+		// Taken first: a refresh round that starts after this confirms a name's address as it is
+		// since the restart.
+		seen := r.roundsStarted()
 		addr := node.ResolveNodeIdToIp().String()
 		mu := r.restartLock(node)
 		mu.Lock()
 		defer mu.Unlock()
 
 		r.noteAddress(node, addr)
-		match := sub.discardRestarted(upfSession{node: node, addr: addr}, recovery)
+		match := sub.discardRestarted(upfSession{node: node, addr: addr}, recovery, seen)
 		if match != restartUndecidable || r.isSettled(node, recovery) {
 			// Settled now, or the same restart seen again on another exchange after it was settled:
 			// either way nothing here describes the node's current incarnation but this, so a
@@ -103,14 +108,14 @@ func GateRestoration(hooks RestartHooks) func(smfctx.NodeID, time.Time) {
 			hooks.Restore(node, recovery)
 			return
 		}
-		sub.withhold(node, recovery, hooks)
+		sub.withhold(node, recovery, seen, hooks)
 	}
 }
 
 // withhold holds back the restoration of a node whose record could not be settled, and retries
 // settling it on the registry's own goroutine. The caller holds the node's restart lock.
-func (s *subsystem) withhold(node smfctx.NodeID, recovery time.Time, hooks RestartHooks) {
-	w, started := s.triggers.beginWithheld(node, recovery)
+func (s *subsystem) withhold(node smfctx.NodeID, recovery time.Time, seen uint64, hooks RestartHooks) {
+	w, started := s.triggers.beginWithheld(node, recovery, seen)
 	if !started {
 		// The same restart, observed on another exchange; it is already being retried.
 		return
@@ -177,7 +182,7 @@ func (s *subsystem) retryWithheld(w *withheldRestart, node smfctx.NodeID, round 
 			return
 		}
 		r.noteAddress(node, addr)
-		if s.discardRestarted(upfSession{node: node, addr: addr}, w.recovery) != restartUndecidable {
+		if s.discardRestarted(upfSession{node: node, addr: addr}, w.recovery, w.seen) != restartUndecidable {
 			r.endWithheld(node, w)
 			r.settle(node, w.recovery)
 			hooks.Restore(node, w.recovery)
@@ -210,7 +215,9 @@ func (s *subsystem) retryWithheld(w *withheldRestart, node smfctx.NodeID, round 
 
 // withheldRestart is one restoration held back by GateRestoration.
 type withheldRestart struct {
-	recovery  time.Time
+	recovery time.Time
+	// seen is the refresh rounds started when the restart was seen: see forgetRestartedPOI.
+	seen      uint64
 	abandoned chan struct{}
 	once      sync.Once
 }
@@ -247,7 +254,8 @@ func (r *triggerRegistry) restartLock(node smfctx.NodeID) *sync.Mutex {
 // beginWithheld records a withheld restoration for node. It reports false for a restart already
 // withheld — the same recovery state, compared at the second resolution it is carried at — and
 // abandons one for an earlier restart, which describes an incarnation that no longer exists.
-func (r *triggerRegistry) beginWithheld(node smfctx.NodeID, recovery time.Time) (*withheldRestart, bool) {
+// seen is the refresh rounds started when the restart was seen, which every retry settles by.
+func (r *triggerRegistry) beginWithheld(node smfctx.NodeID, recovery time.Time, seen uint64) (*withheldRestart, bool) {
 	r.withheldMu.Lock()
 	defer r.withheldMu.Unlock()
 
@@ -261,7 +269,7 @@ func (r *triggerRegistry) beginWithheld(node smfctx.NodeID, recovery time.Time) 
 		}
 		prior.abandon()
 	}
-	w := &withheldRestart{recovery: recovery, abandoned: make(chan struct{})}
+	w := &withheldRestart{recovery: recovery, seen: seen, abandoned: make(chan struct{})}
 	r.withheld[key] = w
 
 	return w, true

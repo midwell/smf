@@ -351,7 +351,7 @@ func TestANodeWhoseAddressIsUnknownWithNothingClaimedIsNotHeldBack(t *testing.T)
 	s := gateSubsystem(t, namedUPF)
 	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
 
-	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, recoveryAt(0)); match != restartNothingClaimed {
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, recoveryAt(0), s.triggers.roundsStarted()); match != restartNothingClaimed {
 		t.Errorf("a node with no known address and no claim anywhere was classified %d, want restartNothingClaimed", match)
 	}
 }
@@ -388,8 +388,90 @@ func TestAWithheldRestartWhoseClaimIsWithdrawnIsRestored(t *testing.T) {
 func TestARestartRestoredWithNothingClaimedStillGuardsItsStaleSessions(t *testing.T) {
 	s := gateSubsystem(t, namedUPF)
 	recovery := recoveryAt(0)
-	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recovery); match != restartNothingClaimed {
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recovery, s.triggers.roundsStarted()); match != restartNothingClaimed {
 		t.Fatalf("a restart with no claim where the node could be was classified %d, want restartNothingClaimed", match)
+	}
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+
+	warrant := types.InterceptTask{XID: testXIDPrimary, Products: []types.ProductType{types.ProductCC}}
+	tasks := func() []types.InterceptTask { return []types.InterceptTask{warrant} }
+	session := upfSession{node: upfNode(trigNodeA), addr: trigNodeA, seid: 0x2632898145f4d191}
+
+	session.acknowledgedAt = recovery.Add(-time.Hour)
+	if planned, _, _ := s.triggers.plan("session-ref-1", tasks, []upfSession{session}, 7); len(planned) != 0 {
+		t.Errorf("a session the previous incarnation acknowledged was claimed: %d trigger(s)", len(planned))
+	}
+	session.acknowledgedAt = recovery
+	if planned, _, _ := s.triggers.plan("session-ref-1", tasks, []upfSession{session}, 7); len(planned) != 1 {
+		t.Errorf("the session re-established by the restarted incarnation planned %d trigger(s), want 1", len(planned))
+	}
+}
+
+// TestARestartAtANewAddressIsWithheldUntilTheNameIsLookedUpAgain: a name's address is looked up
+// once a minute, so when the node it names restarts at a new address the registry may still hold
+// the old one. Taken as current, it would say the claim at that name is not where the node is,
+// and the node would be restored with the claim standing: a restored session covered by the task
+// would find its triple claimed and be left untasked. The claim counts as possibly the node's
+// until a lookup started after the restart was seen has answered for the name.
+func TestARestartAtANewAddressIsWithheldUntilTheNameIsLookedUpAgain(t *testing.T) {
+	const moved = "10.0.1.9"
+	s := gateSubsystem(t, namedUPF, retaskUPF) // retaskUPF never resolves, so nothing is ruled out
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+	claim(s, namedUPF)
+	h := newHooks(s, namedUPF)
+
+	recovery := recoveryAt(0)
+	h.gate()(upfNode(moved), recovery)
+	h.quiet(t, "the restoration while the claimed name's address predates the restart")
+
+	refreshRound(t, s, map[string]string{namedUPF: moved})
+	h.await(t, "the restoration once the name was looked up again")
+
+	restored, claims, released := h.snapshot()
+	if len(restored) != 1 || claims[0] != 0 || len(released) != 0 {
+		t.Errorf("restorations %d with claims %v standing, releases %d; want one restoration with none",
+			len(restored), claims, len(released))
+	}
+}
+
+// TestAClaimedNameConfirmedElsewhereSinceTheRestartDoesNotHoldItBack: once a lookup started after
+// the restart has answered for the claimed name with an address that is not the node's, the claim
+// is not the node's and the restoration goes ahead. A lookup that fails does not confirm the
+// address it leaves in place.
+func TestAClaimedNameConfirmedElsewhereSinceTheRestartDoesNotHoldItBack(t *testing.T) {
+	s := gateSubsystem(t, namedUPF, retaskUPF)
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
+	claim(s, namedUPF)
+	h := newHooks(s, namedUPF)
+
+	recovery := recoveryAt(0)
+	h.gate()(upfNode(trigNodeElsewhere), recovery)
+	h.quiet(t, "the restoration while the claimed name's address predates the restart")
+
+	refreshRound(t, s, map[string]string{})
+	h.quiet(t, "the restoration after a round whose lookup of the claimed name failed")
+
+	refreshRound(t, s, map[string]string{namedUPF: trigNodeA})
+	h.await(t, "the restoration once the claimed name was confirmed elsewhere")
+
+	restored, _, released := h.snapshot()
+	if len(restored) != 1 || !restored[0].Equal(recovery) || len(released) != 0 {
+		t.Errorf("restored %v, released %v; want one restoration, for %v", restored, released, recovery)
+	}
+	if n := claimsAt(s, namedUPF); n != 1 {
+		t.Errorf("the restart discarded the claims at %s, which it is not (%d left)", namedUPF, n)
+	}
+}
+
+// TestARuledOutRestartStillGuardsItsStaleSessions: a node ruled out is ruled out on the addresses
+// last resolved, so it is recorded by the node as a node restored with nothing claimed is. If a
+// name then resolves to it, a session the previous incarnation acknowledged must not be claimed.
+func TestARuledOutRestartStillGuardsItsStaleSessions(t *testing.T) {
+	s := gateSubsystem(t, namedUPF)
+	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeB})
+	recovery := recoveryAt(0)
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode(trigNodeA), addr: trigNodeA}, recovery, s.triggers.roundsStarted()); match != restartNotAtPOI {
+		t.Fatalf("a restart at a node no configured address names was classified %d, want restartNotAtPOI", match)
 	}
 	resolvingTo(s.triggers, map[string]string{namedUPF: trigNodeA})
 
@@ -629,11 +711,11 @@ func TestANodeWhoseAddressIsUnknownCannotBeRuledOut(t *testing.T) {
 	// At an endpoint whose name has resolved: with the node's address unknown, it could be any.
 	claim(s, namedUPF)
 
-	_, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, time.Time{})
+	_, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "0.0.0.0"}, time.Time{}, s.triggers.roundsStarted())
 	if match != restartUndecidable {
 		t.Errorf("a node with no known address was classified %d, want restartUndecidable", match)
 	}
-	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "10.0.9.10"}, time.Time{}); match != restartNotAtPOI {
+	if _, match := s.triggers.forgetRestartedPOI(upfSession{node: upfNode("10.0.9.10"), addr: "10.0.9.10"}, time.Time{}, s.triggers.roundsStarted()); match != restartNotAtPOI {
 		t.Errorf("the same node with its address known was classified %d, want restartNotAtPOI", match)
 	}
 }

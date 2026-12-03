@@ -158,6 +158,13 @@ type triggerRegistry struct {
 	// refreshed on this registry's own goroutine so that matching performs no I/O.
 	// An entry is absent only for a name that has never resolved. Guarded by mu.
 	resolved map[string]string
+	// rounds counts the refresh rounds started, and confirmed holds, for each configured node, the
+	// round whose lookup last gave its entry in resolved. A name's entry is kept when a lookup
+	// fails and is refreshed only once a minute, so it may describe where the node was rather
+	// than where it is: settling a restart trusts it only if a round that started after the
+	// restart was seen has confirmed it (see claimedWhereItCouldBe). Guarded by mu.
+	rounds    uint64
+	confirmed map[string]uint64
 	// order is endpoints' keys, sorted, so matching iterates deterministically. Two
 	// configured nodes can resolve to one address — transiently, while a Service is
 	// being recreated, or permanently in a mistaken configuration — and choosing
@@ -233,7 +240,8 @@ type triggerRegistry struct {
 	// by mu.
 	refreshed chan struct{}
 
-	// withheldMu guards the four maps below, all keyed by withheldKey. See GateRestoration.
+	// withheldMu guards the four maps that follow it — withheld, settled, restartLocks and
+	// addresses — all keyed by withheldKey. See GateRestoration.
 	// It is a leaf lock: nothing else is taken while it is held.
 	withheldMu sync.Mutex
 	// withheld holds the restorations held back because the node that restarted could not be
@@ -317,9 +325,11 @@ type triggerRegistry struct {
 	// point of interception, keyed by its configured NodeID. plan claims nothing for a session
 	// that node acknowledged before it: see plan.
 	restartedAt map[string]time.Time
-	// restartedNodes is the same for a node whose restart could not be matched to a configured
-	// point of interception and was restored because no claim stood where it could be one, keyed
-	// by withheldKey: plan claims nothing for a session that node acknowledged before it either.
+	// restartedNodes is the same for a node whose restart was not matched to a configured point of
+	// interception and was restored, keyed by withheldKey: ruled out, or with no claim standing
+	// where it could be one. Both are decided on the addresses this registry last resolved, so a
+	// name that resolves to the node later must not let plan claim a session the previous
+	// incarnation acknowledged either.
 	restartedNodes map[string]time.Time
 	// discarded holds, by pendingKey, the claims ForgetPOI dropped at a POI whose account has
 	// not been taken since: every one, since a key re-claimed and dropped again names a second
@@ -742,6 +752,8 @@ func (r *triggerRegistry) refreshResolved() {
 	lookup := r.lookup
 	done := r.refreshed
 	r.refreshed = nil
+	r.rounds++
+	round := r.rounds
 	r.mu.Unlock()
 
 	if lookup == nil {
@@ -771,12 +783,25 @@ func (r *triggerRegistry) refreshResolved() {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.confirmed == nil {
+		r.confirmed = make(map[string]uint64, len(fresh))
+	}
 	for key, addr := range fresh {
 		r.resolved[key] = addr
+		r.confirmed[key] = round
 	}
 	if done != nil {
 		close(done)
 	}
+}
+
+// roundsStarted is the number of refresh rounds started so far: a round numbered higher starts
+// after this call.
+func (r *triggerRegistry) roundsStarted() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.rounds
 }
 
 // nextRefresh returns a channel that is closed when a refresh round that starts after this call
@@ -1439,18 +1464,21 @@ func TriggerCC(sc *smfctx.SMContext) {
 func POIRestarted(node smfctx.NodeID) {
 	if sub := active.Load(); sub != nil {
 		// Resolved here, not by the caller, so an element without LI does no lookup.
-		sub.discardRestarted(upfSession{node: node, addr: node.ResolveNodeIdToIp().String()}, time.Time{})
+		// Nothing is withheld on this path, so what it concludes about a node it did not match is
+		// not used, and the addresses it would be decided on need no confirming.
+		sub.discardRestarted(upfSession{node: node, addr: node.ResolveNodeIdToIp().String()}, time.Time{}, 0)
 	}
 }
 
 // discardRestarted discards the claims held for the point of interception serving session's
 // node, reports a discard that dropped anything, and says what it concluded about the node.
-// recovery is the restarted node's recovery timestamp, zero for a node that stopped answering.
-func (s *subsystem) discardRestarted(session upfSession, recovery time.Time) restartMatch {
+// recovery is the restarted node's recovery timestamp, zero for a node that stopped answering;
+// seen is the refresh rounds started when the restart was seen (see forgetRestartedPOI).
+func (s *subsystem) discardRestarted(session upfSession, recovery time.Time, seen uint64) restartMatch {
 	if s.triggers == nil {
 		return restartNotAtPOI
 	}
-	n, match := s.triggers.forgetRestartedPOI(session, recovery)
+	n, match := s.triggers.forgetRestartedPOI(session, recovery, seen)
 	if n > 0 && s.reporter != nil {
 		// NE-level and countable, naming no warrant: which interceptions were lost is
 		// the ADMF's to work out from its own provisioning, and this element cannot
@@ -2560,19 +2588,22 @@ func (r *triggerRegistry) takeForWarrantSessions(warrant types.XID, drop map[str
 // either side would be compared by is not known yet. When it cannot tell, it matters only
 // whether a claim stands at a point of interception the node could be: with none there is
 // nothing stale to discard either, and only a node where one does stand may hold anything back.
+// seen is the number of refresh rounds started when the restart was seen: a name's address
+// counts as showing where it is now only once a later round has confirmed it.
 //
 // A non-zero recovery is recorded for the matched POI before its claims are dropped, so a plan
 // that runs after the drop claims nothing for a session the previous incarnation acknowledged,
-// and a claim made before the record is among those dropped.
+// and a claim made before the record is among those dropped. A node that did not match and is
+// restored has it recorded by the node instead.
 //
 // The lock is taken twice deliberately. matchEndpoint documents needing r.mu and ForgetPOI
 // takes it itself; nothing between the two can invalidate the key, because endpoints and
 // order are written once at construction.
-func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.Time) (int, restartMatch) {
+func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.Time, seen uint64) (int, restartMatch) {
 	r.mu.Lock()
 	key, _, ok := r.matchEndpoint(session)
 	ruledOut := !ok && r.canRuleOut(session)
-	unclaimed := !ok && !ruledOut && !r.claimedWhereItCouldBe(session)
+	unclaimed := !ok && !ruledOut && !r.claimedWhereItCouldBe(session, seen)
 	if ok && !recovery.IsZero() {
 		if r.restartedAt == nil {
 			r.restartedAt = make(map[string]time.Time)
@@ -2582,7 +2613,7 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 			r.restartedAt[key] = recovery
 		}
 	}
-	if unclaimed && !recovery.IsZero() {
+	if (ruledOut || unclaimed) && !recovery.IsZero() {
 		// Recorded by the node, since no endpoint is known: a name that resolves to it later must
 		// not let plan claim a trigger on a session the previous incarnation acknowledged.
 		if r.restartedNodes == nil {
@@ -2609,14 +2640,20 @@ func (r *triggerRegistry) forgetRestartedPOI(session upfSession, recovery time.T
 
 // claimedWhereItCouldBe reports whether a claim stands at a configured point of interception that
 // a node matchEndpoint did not match and canRuleOut could not rule out might still be: any of them
-// when the node's own address is unknown, and otherwise one whose name has not resolved. With no
-// such claim a restart of the node leaves nothing stale to discard, whichever endpoint it is, so
-// its restoration need not wait to find out. The caller holds r.mu.
-func (r *triggerRegistry) claimedWhereItCouldBe(session upfSession) bool {
+// when the node's own address is unknown, and otherwise one whose name has not resolved, or whose
+// address no refresh round started after the restart was seen (after round seen) has confirmed.
+// That last is a name that resolved to the node's previous address: restarted at a new one, the
+// node matches it only once the name is looked up again, and a failed lookup keeps the old answer.
+// With no such claim a restart of the node leaves nothing stale to discard, whichever endpoint it
+// is, so its restoration need not wait to find out. The caller holds r.mu.
+func (r *triggerRegistry) claimedWhereItCouldBe(session upfSession, seen uint64) bool {
 	addressKnown := knownAddress(session.addr)
 	for key := range r.installed {
 		_, _, nodeID, ok := parseTriggerKey(key)
 		if !ok || !addressKnown || r.resolved[nodeID] == "" {
+			return true
+		}
+		if ep := r.endpoints[nodeID]; ep == nil || ep.node.NodeIdType == smfctx.NodeIdTypeFqdn && r.confirmed[nodeID] <= seen {
 			return true
 		}
 	}
@@ -2636,6 +2673,12 @@ func knownAddress(addr string) bool {
 // point of interception. It is not when the comparison matchEndpoint falls back to could not be
 // made: the node's own address is unknown, or a configured name has not resolved yet and so
 // might be that node. The caller holds r.mu.
+//
+// It decides on the addresses last resolved, confirmed since the restart or not. A node that
+// restarted at a new address, while every configured name still resolves to where it was, is
+// ruled out and restored with the claims at its name standing. Asking for a confirmed address
+// here, as claimedWhereItCouldBe does, would hold back the restoration of every node that is not a
+// point of interception for up to a refresh interval whenever a claim stands at a name.
 func (r *triggerRegistry) canRuleOut(session upfSession) bool {
 	if len(r.order) == 0 {
 		return true
