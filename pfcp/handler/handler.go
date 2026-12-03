@@ -807,10 +807,6 @@ func HandlePfcpSessionModificationResponse(msg *udp.Message) {
 			SEID = eventData.LSEID
 		}
 	}
-	smContext := smf_context.GetSMContextBySEID(SEID)
-
-	logger.PfcpLog.Infoln("in HandlePfcpSessionModificationResponse")
-
 	// A modification this element sent for Lawful Interception, not one the
 	// session's own procedures sent. The correlation below — SEID, serving UPF,
 	// procedure state — cannot tell the two apart, so without this the LI answer
@@ -837,14 +833,19 @@ func HandlePfcpSessionModificationResponse(msg *udp.Message) {
 		return
 	}
 
-	// The nil-context guard (omec-project/smf#643) comes after the interception block above, not
-	// at the lookup: that block answers a modification this element sent itself, keyed on the
-	// sequence number alone, and it must still run when the session has since been released.
-	// Guarding at the lookup would discard those answers.
+	// The context lookup, and with it the nil-context guard (omec-project/smf#643), come after
+	// the interception block above. That block answers a modification this element sent
+	// itself, keyed on the sequence number alone: it must still run when the session has
+	// since been released, which a guard at the lookup would prevent, and it must not wait
+	// on the lookup, which with the datastore enabled reads the database for a SEID the
+	// index does not hold (a session restored from the datastore, or one that has ended).
+	smContext := smf_context.GetSMContextBySEID(SEID)
 	if smContext == nil {
 		logger.PfcpLog.Warnf("PFCP Session Modification Response found SM context nil for SEID[%d], response discarded", SEID)
 		return
 	}
+
+	logger.PfcpLog.Infoln("in HandlePfcpSessionModificationResponse")
 
 	if smf_context.SMF_Self().ULCLSupport && smContext.BPManager != nil {
 		if smContext.BPManager.BPStatus == smf_context.AddingPSA {

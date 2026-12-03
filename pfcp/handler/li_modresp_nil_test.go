@@ -5,14 +5,17 @@ package handler_test
 
 import (
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/omec-project/smf/factory"
 	"github.com/omec-project/smf/pfcp/handler"
 	"github.com/omec-project/smf/pfcp/lisequence"
 	"github.com/omec-project/smf/pfcp/udp"
+	"github.com/omec-project/util/mongoapi"
 	"github.com/wmnsk/go-pfcp/ie"
 	"github.com/wmnsk/go-pfcp/message"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func nilCtxTestConfig() {
@@ -47,6 +50,57 @@ func TestLIModificationResponseNoSMContextIsDiscarded(t *testing.T) {
 	}()
 
 	handler.HandlePfcpSessionModificationResponse(modRsp(0xDEADBEEF, 4242))
+}
+
+// countingDB is a datastore that holds nothing and counts the reads made of it.
+type countingDB struct {
+	mongoapi.DBInterface
+	reads atomic.Int32
+}
+
+func (d *countingDB) RestfulAPIGetOne(string, bson.M) (map[string]any, error) {
+	d.reads.Add(1)
+
+	return nil, nil
+}
+
+// An LI answer is taken before the session is looked up. With the datastore enabled the lookup
+// reads it for a SEID the index does not hold -- a session restored from the datastore, or one
+// that has ended -- and an answer waiting on that read is one the sweep may meanwhile have
+// counted as unanswered.
+func TestAnLIAnswerDoesNotReadTheDatastore(t *testing.T) {
+	db := &countingDB{}
+	prevClient, prevConfig := mongoapi.CommonDBClient, factory.SmfConfig.Configuration
+	off := false
+	factory.SmfConfig.Configuration = &factory.Configuration{
+		EnableDbStore: true,
+		KafkaInfo:     factory.KafkaInfo{EnableKafka: &off},
+	}
+	mongoapi.CommonDBClient = db
+	t.Cleanup(func() {
+		mongoapi.CommonDBClient = prevClient
+		factory.SmfConfig.Configuration = prevConfig
+	})
+
+	const seq uint32 = 0xC0FFEF
+	req := lisequence.Request{SEID: 0x7fff0000000000c1, NodeID: "5.5.5.5", Duplicating: true}
+	lisequence.Mark(seq, req)
+
+	var called bool
+	orig := handler.LIModificationAnswered
+	handler.LIModificationAnswered = func(r lisequence.Request, _ uint8, _ bool) {
+		called = r == req
+	}
+	defer func() { handler.LIModificationAnswered = orig }()
+
+	handler.HandlePfcpSessionModificationResponse(modRsp(req.SEID, seq))
+
+	if !called {
+		t.Error("the LI answer was not handed to LI")
+	}
+	if n := db.reads.Load(); n != 0 {
+		t.Errorf("the LI answer read the datastore %d times before it was taken", n)
+	}
 }
 
 // The reason the guard cannot sit at the lookup. A modification this element sent
