@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package adapter_test
+package lawfulintercept_test
 
 import (
 	"go/ast"
@@ -13,7 +13,7 @@ import (
 
 // liHookNames returns every Lawful Interception hook the named function raises: the `lawfulintercept.X`
 // selectors it calls directly, plus the package-level hook variables it calls, which is the form
-// this package must use because it may not import lawfulintercept.
+// the adapter must use because it may not import lawfulintercept.
 func liHookNames(t *testing.T, file, fn string) map[string]bool {
 	t.Helper()
 
@@ -74,8 +74,8 @@ func liHookNames(t *testing.T, file, fn string) map[string]bool {
 // hook added there fails this test until the adapter gets it too.
 func TestTheAdapterRaisesEveryLIHookTheNativeHandlerDoes(t *testing.T) {
 	const (
-		nativeFile  = "../handler/handler.go"
-		adapterFile = "adapter.go"
+		nativeFile  = "../pfcp/handler/handler.go"
+		adapterFile = "../pfcp/adapter/adapter.go"
 	)
 
 	for _, fn := range []string{
@@ -87,7 +87,7 @@ func TestTheAdapterRaisesEveryLIHookTheNativeHandlerDoes(t *testing.T) {
 			if len(want) == 0 {
 				// The modification handler reaches its hook through a package variable rather
 				// than a lawfulintercept selector, so there is nothing for this guard to derive
-				// there. Its parity is covered by the behavioural guard in this package.
+				// there. Its parity is covered by the behavioural guard in adapter_guard_test.go.
 				t.Skipf("%s raises no lawfulintercept.* hook directly; nothing to derive", fn)
 			}
 

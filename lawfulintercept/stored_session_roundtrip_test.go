@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package context
+package lawfulintercept_test
 
 import (
 	"bytes"
@@ -10,16 +10,20 @@ import (
 
 	gojson "github.com/goccy/go-json"
 	"github.com/omec-project/openapi/v2/models"
+	smfctx "github.com/omec-project/smf/context"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+// roundtripSupi is the subscriber the stored sessions below name.
+const roundtripSupi = "imsi-208930000000001"
 
 // throughTheDatastore stores sc as the datastore does and reads it back as a restart does:
 // ToBsonM, the BSON codec both ways with nested documents as maps, and the decoding
 // GetSMContextByRefInDB applies to what it reads.
-func throughTheDatastore(t *testing.T, sc *SMContext) *SMContext {
+func throughTheDatastore(t *testing.T, sc *smfctx.SMContext) *smfctx.SMContext {
 	t.Helper()
 
-	raw, err := bson.Marshal(ToBsonM(sc))
+	raw, err := bson.Marshal(smfctx.ToBsonM(sc))
 	if err != nil {
 		t.Fatalf("encoding the stored document as BSON: %v", err)
 	}
@@ -33,7 +37,7 @@ func throughTheDatastore(t *testing.T, sc *SMContext) *SMContext {
 	if err != nil {
 		t.Fatalf("re-encoding the document as read: %v", err)
 	}
-	decoded := &SMContext{}
+	decoded := &smfctx.SMContext{}
 	if err = gojson.Unmarshal(asRead, decoded); err != nil {
 		t.Fatalf("decoding the session as read: %v", err)
 	}
@@ -43,8 +47,8 @@ func throughTheDatastore(t *testing.T, sc *SMContext) *SMContext {
 
 // storableSession is the least of a session that decodes once stored: the enumerations below
 // refuse their zero value.
-func storableSession(ref string) *SMContext {
-	return &SMContext{
+func storableSession(ref string) *smfctx.SMContext {
+	return &smfctx.SMContext{
 		Ref:                ref,
 		AnType:             models.ACCESSTYPE__3_GPP_ACCESS,
 		AMFProfile:         models.NFProfileDiscovery{NfType: models.NFTYPE_AMF, NfStatus: models.NFSTATUS_REGISTERED},
@@ -72,12 +76,12 @@ func TestTheLICorrelationSurvivesTheDatastore(t *testing.T) {
 }
 
 // duplicatingFAR is a forwarding rule Lawful Interception has set to duplicate.
-func duplicatingFAR() *FAR {
-	return &FAR{
+func duplicatingFAR() *smfctx.FAR {
+	return &smfctx.FAR{
 		FARID:       1,
-		ApplyAction: ApplyAction{Forw: true, Dupl: true},
-		DuplicatingParameters: &DuplicatingParameters{
-			DestinationInterface: DestinationInterface{InterfaceValue: DestinationInterfaceLIFunction},
+		ApplyAction: smfctx.ApplyAction{Forw: true, Dupl: true},
+		DuplicatingParameters: &smfctx.DuplicatingParameters{
+			DestinationInterface: smfctx.DestinationInterface{InterfaceValue: smfctx.DestinationInterfaceLIFunction},
 		},
 	}
 }
@@ -107,18 +111,18 @@ func storedKeys(doc any) []string {
 // FAR's duplication. The FAR in memory keeps it.
 func TestDuplicationIsNotStoredWithTheSession(t *testing.T) {
 	far := duplicatingFAR()
-	pdr := &PDR{PDRID: 1, FAR: far}
+	pdr := &smfctx.PDR{PDRID: 1, FAR: far}
 
 	sc := storableSession("li-duplication-ref")
-	sc.Supi = testSupi
-	sc.PFCPContext = map[string]*PFCPSessionContext{
-		"10.1.1.1": {NodeID: *NewNodeID("10.1.1.1"), PDRs: map[uint16]*PDR{1: pdr}, RemoteSEID: 1},
+	sc.Supi = roundtripSupi
+	sc.PFCPContext = map[string]*smfctx.PFCPSessionContext{
+		"10.1.1.1": {NodeID: *smfctx.NewNodeID("10.1.1.1"), PDRs: map[uint16]*smfctx.PDR{1: pdr}, RemoteSEID: 1},
 	}
 
-	nodeDoc := ToBsonMNodeInDB(&DataPathNodeInDB{
-		ULTunnelInfo: &TunnelInfo{PDR: map[string]*PDR{"default": pdr}},
+	nodeDoc := smfctx.ToBsonMNodeInDB(&smfctx.DataPathNodeInDB{
+		ULTunnelInfo: &smfctx.TunnelInfo{PDR: map[string]*smfctx.PDR{"default": pdr}},
 	})
-	for name, doc := range map[string]any{"session": ToBsonM(sc), "node": nodeDoc} {
+	for name, doc := range map[string]any{"session": smfctx.ToBsonM(sc), "node": nodeDoc} {
 		keys := storedKeys(doc)
 		if !slices.Contains(keys, "ApplyAction") {
 			t.Fatalf("the %s document carries no FAR, so it shows nothing (keys %v)", name, keys)

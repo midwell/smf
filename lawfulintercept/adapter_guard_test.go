@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package adapter_test
+package lawfulintercept_test
 
 import (
 	"net"
@@ -129,7 +129,7 @@ func TestLIAnswerSurvivesAReleasedSessionInAdapterMode(t *testing.T) {
 	}
 
 	const seq uint32 = 5253
-	req := lisequence.Request{SEID: 0xDEADBEEF, NodeID: "5.5.5.5", Duplicating: true}
+	req := lisequence.Request{SEID: 0xDEADBEEF, NodeID: answeringUPF, Duplicating: true}
 	lisequence.Mark(seq, req)
 
 	var gotReq lisequence.Request

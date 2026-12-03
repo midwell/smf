@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Forsway Scandinavia AB
 // SPDX-License-Identifier: Apache-2.0
 
-package handler_test
+package lawfulintercept_test
 
 import (
 	"net"
@@ -29,6 +29,9 @@ func nilCtxTestConfig() {
 	}
 }
 
+// answeringUPF is the UPF the LI modifications in these tests were sent to.
+const answeringUPF = "5.5.5.5"
+
 func modRsp(seid uint64, seq uint32) *udp.Message {
 	return &udp.Message{
 		RemoteAddr:  &net.UDPAddr{IP: net.ParseIP("4.4.4.4"), Port: 8805},
@@ -37,8 +40,9 @@ func modRsp(seid uint64, seq uint32) *udp.Message {
 }
 
 // The nil guard from omec-project/smf#643 sits after the interception block rather
-// than immediately after the context lookup, so the two tests below pin both halves
-// of that placement.
+// than immediately after the context lookup.
+// TestLIModificationResponseNoSMContextIsDiscarded and TestLIAnswerSurvivesAReleasedSession
+// pin both halves of that placement.
 
 func TestLIModificationResponseNoSMContextIsDiscarded(t *testing.T) {
 	nilCtxTestConfig()
@@ -97,7 +101,7 @@ func TestAnLIAnswerDoesNotReadTheDatastore(t *testing.T) {
 	})
 
 	const seq uint32 = 0xC0FFEF
-	req := lisequence.Request{SEID: 0x7fff0000000000c1, NodeID: "5.5.5.5", Duplicating: true}
+	req := lisequence.Request{SEID: 0x7fff0000000000c1, NodeID: answeringUPF, Duplicating: true}
 	lisequence.Mark(seq, req)
 
 	var called bool
@@ -125,7 +129,7 @@ func TestLIAnswerSurvivesAReleasedSession(t *testing.T) {
 	nilCtxTestConfig()
 
 	const seq uint32 = 4243
-	req := lisequence.Request{SEID: 0xDEADBEEF, NodeID: "5.5.5.5", Duplicating: true}
+	req := lisequence.Request{SEID: 0xDEADBEEF, NodeID: answeringUPF, Duplicating: true}
 	lisequence.Mark(seq, req)
 
 	var gotReq lisequence.Request
